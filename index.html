@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="de" class="h-full">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <!-- Statusleiste der iPhone-Web-App: iOS malt sie selbst in dieser Farbe (die Seite
+       beginnt darunter). Zwei Tags, damit schon beim Start ohne JavaScript die richtige
+       Farbe da ist; bei Hell/Dunkel per Hand setzt das Script unten beide auf eine Farbe. -->
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0e1a" media="(prefers-color-scheme: dark)">
+  <title>Mein Fahrplan · 40C3</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Fahrplan">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23f97316'/><path d='M9 10h14M9 16h10M9 22h6' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+
+  <!-- Dark Mode vor dem ersten Rendern setzen, damit nichts aufblitzt.
+       APP_VERSION: bei jedem Upload erhöhen (auch unten bei ?v=…). Die Startseite
+       wird nie gecacht, deshalb holen Browser und CDN dann sofort die neuen Dateien. -->
+  <script data-cfasync="false">
+    window.APP_VERSION = '57';
+    (function () {
+      var theme = 'system';
+      try {
+        var st = (JSON.parse(localStorage.getItem('fahrplan40c3:v1')) || {}).settings || {};
+        if (st.themeChosen && st.theme) theme = st.theme;
+      } catch (e) {}
+      var dark;
+      if (theme === 'dark') dark = true;
+      else if (theme === 'light') dark = false;
+      else if (theme === 'system') dark = matchMedia('(prefers-color-scheme: dark)').matches;
+      else { var h = new Date().getHours(); dark = h >= 19 || h < 7; }
+      if (dark) document.documentElement.classList.add('dark');
+      if (theme !== 'system') {
+        var tc = document.querySelectorAll('meta[name="theme-color"]');
+        for (var i = 0; i < tc.length; i++) tc[i].setAttribute('content', dark ? '#0a0e1a' : '#ffffff');
+      }
+    })();
+  </script>
+
+  <!-- Tailwind CSS ohne Build-Schritt (kein Node nötig) -->
+  <script data-cfasync="false" src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <style type="text/tailwindcss">
+    @custom-variant dark (&:where(.dark, .dark *));
+    @theme {
+      --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --color-ink-950: #0a0e1a;
+      --color-ink-900: #10162a;
+      --color-ink-850: #151c33;
+      --color-ink-800: #1c2541;
+      --color-ink-700: #2a3558;
+    }
+    @layer base {
+      /* Kein Doppeltipp-/Pinch-Zoom, kein seitliches Verrutschen, Schrift nicht aufblähen */
+      html { -webkit-tap-highlight-color: transparent; touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+      html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+      /* Hintergrund auch hinter Statusleiste/Notch – davon leiten manche Browser die Leistenfarbe ab */
+      html { @apply bg-white dark:bg-ink-950; }
+      body { @apply bg-white text-slate-900 dark:bg-ink-950 dark:text-slate-100 antialiased; }
+      :focus-visible { @apply outline-2 outline-offset-2 outline-orange-500; }
+    }
+    .help-body ul { list-style: disc; padding-left: 1.25rem; } .help-body ol { list-style: decimal; padding-left: 1.25rem; } .help-body li + li { margin-top: .25rem; }
+  </style>
+  <style>
+    .cal-grid { display: grid; position: relative; }
+    #status-strip { position: fixed; top: 0; left: 0; right: 0; height: calc(env(safe-area-inset-top) + 1px); background: #ffffff; z-index: 200; pointer-events: none; }
+    .dark #status-strip { background: #0a0e1a; }
+    /* iOS (Web-App und Safari) färbt die Statusleiste nach dem oberen Rand der Seite
+       und vergisst eine dort liegende Abdeckung nach dem Schließen nicht (grau bzw.
+       schwarz bis zum Neuladen). Darum liegt auf dem Handy oben IMMER die Kopfleiste:
+       Menü, Abdeckung, Dialoge und Detailfenster beginnen erst darunter. */
+    :root { --top-h: calc(3.5rem + env(safe-area-inset-top)); }
+    @media (max-width: 1023.98px) {
+      .below-top { top: var(--top-h) !important; }
+      #topbar { position: relative; z-index: 95; }
+      body:has(#dialog-root > *) #topbar, body:has(#modal-root > *) #topbar { pointer-events: none; }
+      #sidebar { padding-top: 0 !important; }
+      .sheet-max { max-height: calc(100vh - 3.5rem - .5rem); max-height: calc(100dvh - var(--top-h) - .5rem) !important; }
+      .dlg-wrap { padding-top: .75rem !important; }
+      .dlg-box { max-height: calc(100dvh - var(--top-h) - 1.5rem - env(safe-area-inset-bottom)) !important; }
+    }
+    /* Volle Höhe auch auf älteren iPhones (vor iOS 15.4 kein dvh) */
+    .app-shell { height: 100vh; height: 100dvh; }
+    .sheet-max { max-height: 92vh; max-height: 92dvh; }
+    /* Hinweis auf neue Version: oben unter der Kopfleiste (unten sind die kurzen Meldungen) */
+    .update-banner { top: calc(4rem + env(safe-area-inset-top)); }
+    @media (min-width: 1024px) { .update-banner { top: 1rem; } }
+    /* Detailfenster unten: Platz für die Home-Leiste */
+    .sheet-body { padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
+    @media (min-width: 640px) { .sheet-body { padding-bottom: 1rem; } }
+    /* Dialoge: nie höher als der Bildschirm, Abstand zu Notch und Home-Leiste */
+    .dlg-wrap { padding-top: max(.75rem, env(safe-area-inset-top)); padding-bottom: max(.75rem, env(safe-area-inset-bottom)); }
+    .dlg-box { max-height: calc(100vh - 1.5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height: calc(100dvh - 1.5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+    /* Hauptbereich: flüssiges Scrollen auf dem iPhone, kein Durchreichen ans Fenster */
+    #main { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+    /* Kalender-Kopf bleibt beim seitlichen Scrollen stehen */
+    .cal-head { position: sticky; left: 0; }
+    .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+    #topbar { padding-top: env(safe-area-inset-top); height: var(--top-h); }
+    #sidebar { padding-top: env(safe-area-inset-top); }
+    .prose-lite p { margin: 0 0 .75em; }
+    .prose-lite ul { margin: 0 0 .75em 1.1em; list-style: disc; }
+    .prose-lite a { text-decoration: underline; text-underline-offset: 2px; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { scrollbar-width: none; }
+    /* iOS zoomt beim Antippen von Eingabefeldern mit Schrift < 16px automatisch hinein */
+    @media (pointer: coarse) { input, select, textarea { font-size: 16px !important; } }
+    input[type="time"]::-webkit-calendar-picker-indicator { opacity: .6; }
+    .dark input[type="time"]::-webkit-calendar-picker-indicator { filter: invert(1); }
+    @media print {
+      #sidebar, #topbar, #bottomnav, .no-print { display: none !important; }
+      #main { overflow: visible !important; }
+    }
+  </style>
+</head>
+<body class="h-full">
+  <!-- Deckt die Statusleiste ab: Browser/Web-App färben sie nach dem obersten Pixel. So bleibt sie immer in Seitenfarbe, auch während/nach Menü und Dialogen. -->
+  <div id="status-strip" aria-hidden="true"></div>
+  <div class="app-shell flex overflow-hidden">
+    <!-- Overlay für das mobile Menü -->
+    <div id="drawer-overlay" data-action="close-menu" class="below-top fixed inset-0 z-[60] hidden bg-black/50 lg:hidden"></div>
+
+    <!-- Seitenleiste (Desktop fest, Mobil als Schublade) -->
+    <aside id="sidebar"
+      class="below-top fixed inset-y-0 left-0 z-[70] flex w-72 -translate-x-full flex-col border-r border-slate-200 bg-slate-50 transition-transform duration-200 dark:border-ink-800 dark:bg-ink-900 lg:static lg:z-auto lg:w-64 lg:translate-x-0">
+    </aside>
+
+    <div class="flex min-w-0 flex-1 flex-col">
+      <!-- Kopfzeile Mobil -->
+      <header id="topbar"
+        class="flex h-14 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 dark:border-ink-800 dark:bg-ink-950 lg:hidden">
+      </header>
+
+      <main id="main" class="relative flex-1 overflow-auto">
+        <div id="intro"></div>
+        <div id="view"></div>
+      </main>
+
+      <!-- Navigation unten Mobil -->
+      <nav id="bottomnav"
+        class="safe-bottom grid shrink-0 grid-cols-5 border-t border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-900 lg:hidden">
+      </nav>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="dialog-root"></div>
+  <div id="toast-root" class="pointer-events-none fixed inset-x-0 bottom-20 z-[100] flex flex-col items-center gap-2 px-4 lg:bottom-6"></div>
+  <input type="file" id="import-file" accept="application/json,.json" class="hidden">
+
+  <!-- Mitgelieferte Kopie des Fahrplans (wird live aktualisiert, wenn online) -->
+  <script data-cfasync="false" src="data/schedule.js?v=57" defer></script>
+  <script data-cfasync="false" src="app.js?v=57" defer></script>
+  <!-- Gruppen-Sync über Nostr (lädt nostr-tools erst bei Bedarf) -->
+  <script data-cfasync="false" type="module" src="group.js?v=57"></script>
+</body>
+</html>

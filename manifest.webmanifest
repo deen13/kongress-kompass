@@ -1,0 +1,18 @@
+{
+  "name": "Mein Fahrplan · 40C3",
+  "short_name": "Fahrplan",
+  "description": "Persönlicher Fahrplan für den 40. Chaos Communication Congress – funktioniert auch offline.",
+  "lang": "de",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0a0e1a",
+  "theme_color": "#f97316",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

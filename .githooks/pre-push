@@ -1,0 +1,16 @@
+#!/bin/sh
+# Prüft vor dem Hochladen jeden neuen Commit: Autor und Committer müssen
+# eine GitHub-noreply-Adresse haben. Auch Co-Authored-By-Zeilen werden geprüft.
+zero=0000000000000000000000000000000000000000
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_sha" = "$zero" ]; then range="$local_sha"; else range="$remote_sha..$local_sha"; fi
+  bad=$(git log --format='%h %ae%n%h %ce%n%(trailers:key=Co-authored-by,valueonly,separator=%x2C)' "$range" \
+    | grep -oE '[^ <,]+@[^ >,]+' \
+    | grep -vE '@users\.noreply\.github\.com$|^noreply@anthropic\.com$' | sort -u)
+  if [ -n "$bad" ]; then
+    echo "✋ Push abgelehnt – diese Commits enthalten eine echte E-Mail-Adresse:" >&2
+    echo "$bad" | sed 's/^/   /' >&2
+    exit 1
+  fi
+done

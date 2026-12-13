@@ -1,0 +1,2748 @@
+/* Mein Fahrplan · 40C3
+ * Statische Seite ohne Build-Schritt. Daten kommen live von der Fahrplan-API
+ * (CORS offen) oder aus data/schedule.js. Deine Auswahl liegt im localStorage.
+ */
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------- Konstanten
+  const API_URL = 'https://api.events.ccc.de/congress/2026/schedule.json';
+  const OFFICIAL_URL = 'https://fahrplan.events.ccc.de/congress/2026/fahrplan/';
+  const REPO_URL = 'https://github.com/itaintarco/kongress-kompass';
+  const STORE_KEY = 'fahrplan40c3:v1';
+  const CACHE_KEY = 'fahrplan40c3:schedule';
+  let resetting = false;   // während „Gerät zurücksetzen“: nichts mehr speichern
+  const TZ = 'Europe/Berlin';
+  const SLICE = 5;              // Minuten pro Rasterzeile im Kalender
+  const MIN = 60000;
+  const VIEWS = ['kalender', 'liste', 'mein', 'gruppe', 'vortragende', 'anleitung'];
+
+  // ---------------------------------------------------------------- Helfer
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  // ---------------------------------------------------------------- Sprache
+  // Deutsch oder Englisch. Standard: wie der Browser (Deutsch → de, sonst en).
+  // Gewählt wird im Menü; ein Wechsel lädt die Seite neu (alle Texte neu).
+  const LANG = (() => {
+    let l = '';
+    try { l = ((JSON.parse(localStorage.getItem('fahrplan40c3:v1')) || {}).settings || {}).lang || ''; } catch (e) { l = ''; }
+    if (l === 'de' || l === 'en') return l;
+    return /^de\b/i.test(navigator.language || '') ? 'de' : 'en';
+  })();
+  const EN = LANG === 'en';
+  const L = (de, en) => (EN ? en : de);
+  const LOC = EN ? 'en-GB' : 'de-DE';
+  document.documentElement.lang = LANG;
+  const LANGS = [
+    { id: 'auto', short: 'Auto', label: L('Wie der Browser', 'Like the browser') },
+    { id: 'de', short: 'Deutsch', label: 'Deutsch' },
+    { id: 'en', short: 'English', label: 'English' },
+  ];
+
+  const fTime = new Intl.DateTimeFormat(LOC, { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const fDayLong = new Intl.DateTimeFormat(LOC, { timeZone: TZ, weekday: 'long', day: 'numeric', month: 'long' });
+  const fDayShort = new Intl.DateTimeFormat(LOC, { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'numeric' });
+  const fWeekdayShort = new Intl.DateTimeFormat(LOC, { timeZone: TZ, weekday: 'short' });
+  const fStamp = new Intl.DateTimeFormat(LOC, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const fStampSec = new Intl.DateTimeFormat(LOC, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const hm = (ms) => fTime.format(ms);
+
+  function durLabel(min) {
+    const h = Math.floor(min / 60), m = Math.round(min % 60);
+    if (!h) return `${m}m`;
+    return m ? `${h}h ${m}m` : `${h}h`;
+  }
+  function relLabel(ms) {
+    const min = Math.round(ms / MIN);
+    if (min <= 0) return L('jetzt', 'now');
+    if (min < 60) return `in ${min} min`;
+    const h = Math.floor(min / 60), m = min % 60;
+    const d = Math.round(h / 24);
+    if (h >= 24) return L(`in ${d} Tag${d > 1 ? 'en' : ''}`, `in ${d} day${d > 1 ? 's' : ''}`);
+    return m ? `in ${h} h ${m} min` : `in ${h} h`;
+  }
+  const langLabel = (l) => (l || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean).join(' / ');
+
+  // Testzeit: ?now=2026-12-27T14:00 (Berliner Zeit) in der Adresszeile
+  const NOW_OVERRIDE = (() => {
+    const v = new URLSearchParams(location.search).get('now');
+    if (!v) return null;
+    const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? v : v + '+01:00');
+    return Number.isNaN(t) ? null : t - Date.now();
+  })();
+  const now = () => Date.now() + (NOW_OVERRIDE || 0);
+  // Als Home-Bildschirm-App gestartet? (iOS: eigener Speicher, getrennt von Safari)
+  const STANDALONE = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches
+    || new URLSearchParams(location.search).get('standalone') === '1';
+
+  function md(text) {
+    if (!text) return '';
+    let h = esc(String(text).trim().replace(/\r/g, ''));
+    h = h.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    h = h.replace(/(^|[^"'>=])(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+    h = h.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    h = h.replace(/^#{1,6}\s*(.+)$/gm, '<strong>$1</strong>');
+    return h.split(/\n{2,}/).map((p) => {
+      const lines = p.split('\n');
+      if (lines.every((l) => /^\s*[-*•]\s+/.test(l))) {
+        return '<ul>' + lines.map((l) => `<li>${l.replace(/^\s*[-*•]\s+/, '')}</li>`).join('') + '</ul>';
+      }
+      return `<p>${lines.join('<br>')}</p>`;
+    }).join('');
+  }
+
+  // ---------------------------------------------------------------- Speicher
+  // Die Auswahl (Talks, Komme/Gehe, Notizen) steht in der URL (#…&t=…), damit
+  // der Link selbst dein Fahrplan ist und geteilt werden kann. Nur Darstellung
+  // und Raumfilter liegen lokal im Browser (localStorage).
+  function loadStore() {
+    let s = {};
+    try { s = JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { s = {}; }
+    return {
+      sel: {},
+      settings: Object.assign({ theme: 'system', onlyMine: false, hiddenRooms: [], view: 'kalender' }, s.settings || {}),
+      meta: s.meta || {},
+      lastP: typeof s.lastP === 'string' ? s.lastP : '',
+    };
+  }
+  let store = loadStore();
+  // Standard ist immer „wie das System“, solange niemand selbst gewählt hat
+  if (!store.settings.themeChosen) store.settings.theme = 'system';
+  function save() {
+    if (resetting) return;
+    store.lastP = encodeSel(store.sel);
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({ settings: store.settings, meta: store.meta, lastP: store.lastP }));
+    } catch (e) { /* privater Modus o. Ä. – die URL reicht */ }
+    syncUrl();
+    scheduleAutoSave();
+  }
+
+  // ---- Kompakte Kodierung für die URL (#…&p=…) -------------------------
+  // Binär: Anzahl, dann pro Talk (nach ID sortiert) der Abstand zur vorigen
+  // Talk-ID, Flags, optional komme/gehe (Minuten ab Beginn) und Notiz (UTF-8).
+  // Alle Zahlen als Varint (1 Byte bis 127). Danach deflate über den im Browser
+  // eingebauten CompressionStream, falls das kürzer ist. Ergebnis: Base64url.
+  //   p=1…  unkomprimiert   p=2…  deflate
+  // Alte Links mit t=CODE~komme~gehe~notiz,… werden weiterhin gelesen.
+  const b64url = (bytes) => {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  const unb64url = (str) => {
+    const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4));
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  };
+  async function pipeBytes(bytes, stream) {
+    const res = new Response(new Blob([bytes]).stream().pipeThrough(stream));
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  const canDeflate = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
+
+  function selKeyToId(key) {
+    const e = data && data.byCode[key];
+    if (e && Number.isFinite(e.id)) return e.id;
+    const m = /^id(\d+)$/.exec(key);
+    return m ? +m[1] : null;
+  }
+  function packSel(sel) {
+    const out = [];
+    const v = (n) => { n = Math.max(0, Math.floor(n) || 0); while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128); } out.push(n); };
+    const enc = new TextEncoder();
+    const entries = Object.entries(sel)
+      .map(([k, s]) => ({ id: selKeyToId(k), s, e: data && data.byCode[k] }))
+      .filter((x) => x.id !== null)
+      .sort((x, y) => x.id - y.id);
+    v(entries.length);
+    let prev = 0;
+    for (const { id, s, e } of entries) {
+      v(id - prev); prev = id;
+      const a = s.a || 0;
+      const l = s.l === null || s.l === undefined ? null : s.l;
+      const partial = a > 0 || (l !== null && (!e || l < e.dur));
+      const note = (s.note || '').trim();
+      const nb = note ? enc.encode(note) : null;
+      v((partial ? 1 : 0) | (nb ? 2 : 0));
+      if (partial) { v(a); v(l === null ? (e ? e.dur : 0) : l); }
+      if (nb) { v(nb.length); for (const b of nb) out.push(b); }
+    }
+    return Uint8Array.from(out);
+  }
+  function unpackSel(bytes) {
+    let i = 0;
+    const v = () => { let n = 0, m = 1, b; do { if (i >= bytes.length) throw new Error('kurz'); b = bytes[i++]; n += (b & 127) * m; m *= 128; } while (b & 128); return n; };
+    const dec = new TextDecoder();
+    const sel = {};
+    const count = v();
+    let id = 0;
+    for (let c = 0; c < count; c++) {
+      id += v();
+      const f = v();
+      let a = 0, l = null, note = '';
+      if (f & 1) { a = v(); l = v(); }
+      if (f & 2) { const len = v(); note = dec.decode(bytes.subarray(i, i + len)); i += len; }
+      const e = data && data.byId[id];
+      sel[e ? e.code : 'id' + id] = { a, l, note };
+    }
+    return sel;
+  }
+  // Eindeutiger Schlüssel einer Auswahl (für Vergleiche)
+  const selKey = (sel) => b64url(packSel(sel));
+
+  // Sofort verfügbar: unkomprimiert. Die deflate-Fassung wird im Hintergrund
+  // berechnet und ersetzt die Adresse, sobald sie fertig und kürzer ist.
+  const packCache = { key: null, value: null };
+  function encodeSel(sel) {
+    if (!Object.keys(sel).length) return '';
+    const raw = packSel(sel);
+    const key = b64url(raw);
+    if (packCache.key === key && packCache.value) return packCache.value;
+    if (packCache.key !== key) {
+      packCache.key = key; packCache.value = null;
+      if (canDeflate && raw.length > 24) {
+        pipeBytes(raw, new CompressionStream('deflate-raw')).then((z) => {
+          if (packCache.key !== key) return;
+          packCache.value = z.length < raw.length ? '2' + b64url(z) : '1' + key;
+          syncUrl();
+          try { if (resetting) return; store.lastP = packCache.value; localStorage.setItem(STORE_KEY, JSON.stringify({ settings: store.settings, meta: store.meta, lastP: store.lastP })); } catch (e) { /* egal */ }
+          refreshLinks();
+        }).catch(() => { packCache.value = '1' + key; });
+      } else {
+        packCache.value = '1' + key;
+      }
+    }
+    return '1' + key;
+  }
+  async function decodeP(p) {
+    if (!p) return {};
+    const kind = p[0], body = p.slice(1);
+    let bytes = unb64url(body);
+    if (kind === '2') {
+      if (!canDeflate) throw new Error(L('Dieser Browser kann den Link nicht entpacken', 'This browser cannot unpack the link'));
+      bytes = await pipeBytes(bytes, new DecompressionStream('deflate-raw'));
+    } else if (kind !== '1') throw new Error(L('Unbekanntes Linkformat', 'Unknown link format'));
+    return unpackSel(bytes);
+  }
+  // Alte, lesbare Form t=CODE~komme~gehe~notiz,…
+  function decodeLegacy(raw) {
+    const sel = {};
+    String(raw || '').split(',').filter(Boolean).forEach((part) => {
+      const [code, a, l, note] = part.split('~');
+      if (!/^[A-Za-z0-9_-]+$/.test(code || '')) return;
+      let n = '';
+      try { n = note ? decodeURIComponent(note) : ''; } catch (e) { n = ''; }
+      sel[code] = { a: a ? parseInt(a, 10) || 0 : 0, l: l ? parseInt(l, 10) : null, note: n };
+    });
+    return sel;
+  }
+  // Auswahl aus einer Adresse lesen (null = keine Angabe in der Adresse)
+  async function selFromQuery(q) {
+    const p = rawParam(q, 'p');
+    if (p) return decodeP(p);
+    const t = rawParam(q, 't');
+    if (t !== null) return decodeLegacy(t);
+    return null;
+  }
+  // Links in Navigation nachziehen, wenn sich der kodierte Wert geändert hat
+  function refreshLinks() {
+    document.querySelectorAll('a[href^="#/"]').forEach((a) => {
+      const href = a.getAttribute('href');
+      const [path, q = ''] = href.slice(2).split('?');
+      const params = q.split('&').filter((x) => x && !/^(p|t)=/.test(x));
+      const p = encodeSel(store.sel);
+      if (p) params.push('p=' + p);
+      a.setAttribute('href', '#/' + path + (params.length ? '?' + params.join('&') : ''));
+    });
+  }
+  const rawParam = (q, key) => { const m = q.match(new RegExp('(?:^|&)' + key + '=([^&]*)')); return m ? m[1] : null; };
+  function syncUrl() {
+    const h = hashFor(route);
+    if (location.hash !== h || !(history.state && history.state.app)) history.replaceState({ app: 1 }, '', h);
+  }
+
+  // ---------------------------------------------------------------- Theme
+  const THEMES = [
+    { id: 'system', label: L('Wie das System', 'Like the system'), short: 'System', icon: 'monitor' },
+    { id: 'light', label: L('Hell', 'Light'), short: L('Hell', 'Light'), icon: 'sun' },
+    { id: 'dark', label: L('Dunkel', 'Dark'), short: L('Dunkel', 'Dark'), icon: 'moon' },
+    { id: 'auto', label: L('Auto (abends dunkel)', 'Auto (dark in the evening)'), short: 'Auto', icon: 'clock' },
+  ];
+  function isDark() {
+    const t = store.settings.theme;
+    if (t === 'dark') return true;
+    if (t === 'light') return false;
+    if (t === 'system') return matchMedia('(prefers-color-scheme: dark)').matches;
+    const h = new Date().getHours();
+    return h >= 19 || h < 7;
+  }
+  // iOS-Web-App liest die Leistenfarbe nur beim Laden (auf dem iPhone getestet:
+  // weder geändertes noch neues theme-color-Tag wirkt danach). Wechselt hell/dunkel
+  // während die App läuft, darum einmal neu laden – alles ist in localStorage.
+  let loadedDark = null;   // hell/dunkel, mit dem die Seite geladen wurde
+  let barReload = false;
+  function applyTheme() {
+    const dark = isDark();
+    document.documentElement.classList.toggle('dark', dark);
+    paintBar();
+    if (loadedDark === null) { loadedDark = dark; return; }   // beim Start nie neu laden (keine Schleife)
+    if (STANDALONE && dark !== loadedDark && !barReload) {
+      barReload = true;
+      save();
+      setTimeout(() => location.reload(), 120);
+    }
+  }
+  // Farbe der Statusleiste. In der iPhone-Web-App malt iOS die Leiste selbst nach
+  // <meta name="theme-color"> – aber nur beim Laden (siehe applyTheme).
+  // Darum: Farbe nur bei echtem Themenwechsel ändern, nie für Menü/Dialoge, und die
+  // vorhandenen Tags per setAttribute ändern statt sie neu einzufügen.
+  // In Safari/Brave (Tab) liegt oben #status-strip in Seitenfarbe über allen Overlays.
+  function paintBar() {
+    const sys = store.settings.theme === 'system';
+    const dark = document.documentElement.classList.contains('dark');
+    const want = sys ? ['#ffffff', '#0a0e1a'] : [dark ? '#0a0e1a' : '#ffffff', dark ? '#0a0e1a' : '#ffffff'];
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+      const media = m.getAttribute('media') || '';
+      const c = /dark/.test(media) ? want[1] : /light/.test(media) ? want[0] : (dark ? '#0a0e1a' : '#ffffff');
+      if (m.getAttribute('content') !== c) m.setAttribute('content', c);
+    });
+  }
+  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+
+  // ---------------------------------------------------------------- Icons
+  const ICONS = {
+    calendar: '<rect x="3" y="4.5" width="18" height="16" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>',
+    star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.8a3.5 3.5 0 010 6.4M18 14.3c2.1.7 3.5 2.6 3.5 5.7"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    moon: '<path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+    chevron: '<path d="M6 9l6 6 6-6"/>',
+    download: '<path d="M12 4v11M7 10l5 5 5-5M4 19h16"/>',
+    upload: '<path d="M12 16V5M7 10l5-5 5 5M4 19h16"/>',
+    share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    refresh: '<path d="M20 11a8 8 0 00-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0014.6 4.5L20 16M20 20v-4h-4"/>',
+    pin: '<path d="M12 21s-7-6.2-7-11.5A7 7 0 0112 2.5a7 7 0 017 7C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+    alert: '<path d="M12 3l9.5 17h-19z"/><path d="M12 10v4.5M12 17.5v.5"/>',
+    arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    door: '<path d="M14 3H6v18h8M14 3l5 2v14l-5 2zM11 12h.01"/>',
+    external: '<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+    filter: '<path d="M4 5h16l-6 8v6l-4-2v-4z"/>',
+    coffee: '<path d="M4 9h13v5a5 5 0 01-5 5H9a5 5 0 01-5-5zM17 10h1.5a2.5 2.5 0 010 5H17M8 3v3M12 3v3"/>',
+    eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/>',
+    help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.9.6-1.5 1.1-1.5 2.2M12 17h.01"/>',
+    phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
+  };
+  // Gefüllte Zeichen: GitHub-Logo und ein Strahlenstern für „made with Claude“
+  const GITHUB_SVG = (cls) => `<svg class="${cls} shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>`;
+  const SPARK_SVG = (cls) => `<svg class="${cls} shrink-0" viewBox="0 0 24 24" fill="none" stroke="#d97757" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v6.5M12 15v6.5M2.5 12H9M15 12h6.5M5.3 5.3l4.6 4.6M14.1 14.1l4.6 4.6M18.7 5.3l-4.6 4.6M9.9 14.1l-4.6 4.6"/></svg>`;
+  const icon = (name, cls = 'size-5') =>
+    `<svg class="${cls} shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+  // ---------------------------------------------------------------- Daten
+  let data = null;
+
+  function normalize(raw) {
+    const c = raw.schedule.conference;
+    const trackColor = {};
+    (c.tracks || []).forEach((t) => { trackColor[t.name] = t.color; });
+    const rooms = (c.rooms || []).map((r) => ({
+      name: r.name, slug: r.slug, type: r.type, capacity: r.capacity,
+      hall: ((EN ? r.description_en || r.description_de : r.description_de || r.description_en) || '').trim(),
+    }));
+    const roomByName = {};
+    rooms.forEach((r) => { roomByName[r.name] = r; });
+    const days = [];
+    const events = [];
+    for (const d of c.days || []) {
+      days.push({
+        index: d.index, date: d.date,
+        start: Date.parse(d.day_start), end: Date.parse(d.day_end),
+        label: fDayLong.format(Date.parse(d.date + 'T12:00:00Z')),
+        short: fDayShort.format(Date.parse(d.date + 'T12:00:00Z')),
+        weekday: fWeekdayShort.format(Date.parse(d.date + 'T12:00:00Z')).replace('.', ''),
+      });
+      for (const [roomName, evs] of Object.entries(d.rooms || {})) {
+        if (!roomByName[roomName]) {
+          const r = { name: roomName, slug: roomName, hall: '' };
+          rooms.push(r); roomByName[roomName] = r;
+        }
+        for (const e of evs) {
+          const start = Date.parse(e.date);
+          const [dh, dm] = String(e.duration || '0:0').split(':').map(Number);
+          const dur = (dh || 0) * 60 + (dm || 0);
+          const end = e.end ? Date.parse(e.end) : start + dur * MIN;
+          events.push({
+            guid: e.guid, code: e.code || String(e.id), id: e.id,
+            title: e.title || L('Ohne Titel', 'Untitled'), subtitle: e.subtitle || '',
+            start, end, dur: Math.round((end - start) / MIN),
+            room: roomName, day: d.index,
+            track: e.track || '', color: trackColor[e.track] || '#94a3b8',
+            type: e.type || '', language: e.language || '',
+            abstract: e.abstract || '', description: e.description || '',
+            persons: (e.persons || []).map((p) => ({
+              guid: p.guid || p.code || p.public_name || p.name,
+              name: p.public_name || p.name || '',
+              avatar: p.avatar || '', biography: p.biography || '', url: p.url || '',
+            })),
+            url: e.url || '', origin: e.origin_url || '', links: e.links || [],
+            doNotRecord: !!e.do_not_record,
+          });
+        }
+      }
+    }
+    const roomIndex = (n) => rooms.findIndex((r) => r.name === n);
+    events.sort((a, b) => a.start - b.start || roomIndex(a.room) - roomIndex(b.room));
+    const byGuid = {}, byCode = {};
+    const byId = {};
+    events.forEach((e) => { byGuid[e.guid] = e; byCode[e.code] = e; if (Number.isFinite(e.id)) byId[e.id] = e; });
+
+    const spk = new Map();
+    events.forEach((e) => e.persons.forEach((p) => {
+      if (!spk.has(p.guid)) spk.set(p.guid, Object.assign({}, p, { events: [] }));
+      spk.get(p.guid).events.push(e);
+    }));
+    const speakers = [...spk.values()].sort((a, b) => a.name.localeCompare(b.name, LANG, { sensitivity: 'base' }));
+
+    return {
+      title: c.title, acronym: c.acronym, version: raw.schedule.version,
+      rooms, roomByName, tracks: c.tracks || [], days, events, byGuid, byCode, byId, speakers,
+    };
+  }
+
+  function setData(raw) {
+    data = normalize(raw);
+    if (!data.days.some((d) => d.index === route.day)) route.day = defaultDay();
+    withDur();
+    render();
+  }
+
+  async function refresh(manual) {
+    if (!navigator.onLine && !manual) return;
+    try {
+      const res = await fetch(API_URL, { cache: 'no-cache' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const json = await res.json();
+      if (!json.schedule || !json.schedule.conference) throw new Error('Unbekanntes Format');
+      try { if (!resetting) localStorage.setItem(CACHE_KEY, JSON.stringify(json)); } catch (e) { /* Speicher voll – egal */ }
+      store.meta.fetchedAt = Date.now(); save();
+      const changed = !data || data.version !== json.schedule.version;
+      if (changed) {
+        const hadData = !!data;
+        setData(json);
+        if (hadData) toast(L('Fahrplan aktualisiert', 'Schedule updated'));
+      } else {
+        renderSidebar();
+        if (manual) toast(L('Fahrplan ist aktuell', 'Schedule is up to date'));
+      }
+    } catch (err) {
+      if (manual) toast(L('Kein Netz – du siehst den zuletzt geladenen Fahrplan', 'No connection – showing the last loaded schedule'), 'warn');
+      if (!data) $('#view').innerHTML = `<div class="p-8 text-center">${L('Der Fahrplan konnte nicht geladen werden.', 'The schedule could not be loaded.')}</div>`;
+    }
+  }
+
+  // ---------------------------------------------------------------- Auswahl
+  const isSel = (g) => { const e = data && data.byGuid[g]; return !!(e && store.sel[e.code]); };
+  function win(e) { return winOf(e, store.sel[e.code]); }
+  // Zeitfenster (komme/gehe) für eine beliebige Auswahl – auch die anderer Personen
+  function winOf(e, s) {
+    s = s || {};
+    const a = clamp(Number.isFinite(s.a) ? s.a : 0, 0, e.dur);
+    const l = clamp(Number.isFinite(s.l) ? s.l : e.dur, a, e.dur);
+    return { from: e.start + a * MIN, to: e.start + l * MIN, a, l, partial: a > 0 || l < e.dur };
+  }
+  function myEvents() {
+    return Object.keys(store.sel).map((c) => data.byCode[c]).filter(Boolean)
+      .sort((x, y) => win(x).from - win(y).from);
+  }
+  const missing = () => Object.keys(store.sel).filter((c) => !data.byCode[c]);
+  function conflictMap() {
+    const list = myEvents();
+    const map = {};
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const A = win(list[i]), B = win(list[j]);
+        if (B.from >= A.to) continue;
+        if (A.from < B.to && B.from < A.to) {
+          (map[list[i].guid] = map[list[i].guid] || []).push(list[j]);
+          (map[list[j].guid] = map[list[j].guid] || []).push(list[i]);
+        }
+      }
+    }
+    return map;
+  }
+  // Zeitänderungen lassen sich in der URL nicht merken – bleibt aus.
+  const changedInfo = () => null;
+  function snapshot(e, extra) {
+    return Object.assign({ a: 0, l: e.dur, note: '', dur: e.dur }, extra || {});
+  }
+  // Für encodeSel: Dauer kennen, damit "ganzer Talk" kurz bleibt
+  function withDur() {
+    Object.entries(store.sel).forEach(([c, s]) => { const e = data && data.byCode[c]; if (e) s.dur = e.dur; });
+  }
+  function toggleSel(e) {
+    if (!e) return;
+    if (store.sel[e.code]) {
+      delete store.sel[e.code];
+      toast(L(`Entfernt: ${e.title}`, `Removed: ${e.title}`));
+    } else {
+      store.sel[e.code] = snapshot(e);
+      const c = conflictMap()[e.guid];
+      toast(c ? L(`Hinzugefügt – überschneidet sich mit „${c[0].title}“`, `Added – overlaps with “${c[0].title}”`) : L(`Hinzugefügt: ${e.title}`, `Added: ${e.title}`), c ? 'warn' : 'ok');
+    }
+    save();
+    render();
+  }
+
+  // ---------------------------------------------------------------- Routing
+  let route = { view: store.settings.view || 'kalender', day: 1, e: null };
+  let modalPushed = false;
+
+  function defaultDay() {
+    if (!data) return 1;
+    const t = now();
+    const d = data.days.find((x) => t >= x.start && t < x.end);
+    return d ? d.index : data.days[0]?.index || 1;
+  }
+  // Liest Ansicht, Tag und offenen Talk. Die Auswahl liest selFromQuery (async).
+  function parseHash() {
+    const h = location.hash.replace(/^#\/?/, '');
+    const [p, q = ''] = h.split('?');
+    const params = new URLSearchParams(q);
+    const view = VIEWS.includes(p) ? p : (store.settings.view || 'kalender');
+    const day = parseInt(params.get('day'), 10);
+    route = { view, day: Number.isFinite(day) ? day : (route.day || defaultDay()), e: params.get('e') };
+  }
+  function hashFor(r) {
+    const parts = [];
+    if (r.view === 'kalender') parts.push('day=' + r.day);
+    if (r.e) parts.push('e=' + encodeURIComponent(r.e));
+    const p = encodeSel(store.sel);
+    if (p) parts.push('p=' + p);
+    if (group && groupInUrl) parts.push('g=' + group.skHex);
+    return '#/' + r.view + (parts.length ? '?' + parts.join('&') : '');
+  }
+  const shareUrl = (view = 'mein') => location.origin + location.pathname + hashFor({ view, day: route.day, e: null });
+  function go(patch) {
+    const next = Object.assign({}, route, patch);
+    if (next.view !== route.view) { next.e = null; store.settings.view = next.view; save(); }
+    location.hash = hashFor(next);
+  }
+  function openDetail(guid) {
+    modalPushed = true;
+    location.hash = hashFor(Object.assign({}, route, { e: guid }));
+  }
+  function closeDetail() {
+    if (modalPushed) { modalPushed = false; history.back(); }
+    else location.hash = hashFor(Object.assign({}, route, { e: null }));
+  }
+  // Einträge, die wir selbst angelegt haben, tragen history.state.app. Bei
+  // Zurück/Vorwärts haben sie eine ältere Auswahl → die aktuelle bleibt.
+  // Ein eingefügter fremder Link hat keinen state → nachfragen.
+  window.addEventListener('hashchange', async () => {
+    const prevView = route.view, prevDay = route.day;
+    const q = location.hash.split('?')[1] || '';
+    const ownEntry = history.state && history.state.app;
+    const dev = deviceFromHash();
+    const devJoined = dev ? await adoptDevice(dev) : false;
+    const gk = groupFromHash();
+    const joined = gk ? await joinGroup(gk) : false;
+    let other = null;
+    if (!ownEntry && data && !dev) {
+      try { other = await selFromQuery(q); } catch (e) { other = null; toast(L('Der Link ist beschädigt', 'The link is damaged'), 'error'); }
+    }
+    if (other && selKey(other) !== selKey(store.sel)) {
+      const n = Object.keys(other).length;
+      const choice = Object.keys(store.sel).length && n
+        ? await askChoice(L('Anderen Fahrplan öffnen?', 'Open another schedule?'), L(`Der Link enthält ${n} Talks. Deine aktuelle Auswahl ersetzen oder beide zusammenführen?`, `The link contains ${n} talks. Replace your current selection or merge both?`),
+          [{ id: 'replace', label: L('Ersetzen', 'Replace'), primary: true }, { id: 'merge', label: L('Zusammenführen', 'Merge') }, { id: null, label: L('Behalten', 'Keep mine') }])
+        : 'replace';
+      if (choice === 'replace') store.sel = other;
+      else if (choice === 'merge') store.sel = Object.assign({}, store.sel, other);
+    }
+    parseHash();
+    if (!route.e) modalPushed = false;
+    withDur(); save();
+    const scroll = route.view !== prevView || route.day !== prevDay;
+    render({ scroll });
+    if (devJoined) runGroup('join', afterDevice);
+    else if (joined) runGroup('join', afterJoin);
+  });
+
+  // ---------------------------------------------------------------- UI-Bausteine
+  const btn = 'inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50';
+  const btnGhost = `${btn} text-slate-700 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-ink-800`;
+  const sideItem = 'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-ink-850 dark:hover:text-slate-100';
+  const btnSoft = `${btn} border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 dark:border-ink-700 dark:bg-ink-850 dark:text-slate-100 dark:hover:bg-ink-800`;
+  const btnPrimary = `${btn} bg-orange-500 text-white hover:bg-orange-600 shadow-sm`;
+  const inputCls = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:outline-none dark:border-ink-700 dark:bg-ink-850 dark:text-slate-100';
+
+  function toggleButton(e, size = 'sm') {
+    const on = isSel(e.guid);
+    const s = size === 'lg' ? 'size-10' : 'size-7';
+    return `<button type="button" data-toggle="${esc(e.guid)}" aria-pressed="${on}"
+      title="${on ? L('Aus meinem Fahrplan entfernen', 'Remove from my schedule') : L('Zu meinem Fahrplan hinzufügen', 'Add to my schedule')}"
+      class="${s} no-print grid shrink-0 place-items-center rounded-full border transition-colors ${on
+        ? 'border-orange-500 bg-orange-500 text-white hover:bg-orange-600'
+        : 'border-slate-300 bg-white/80 text-slate-500 hover:border-orange-500 hover:text-orange-500 dark:border-ink-700 dark:bg-ink-900/80 dark:text-slate-400'}">
+      ${icon(on ? 'check' : 'plus', size === 'lg' ? 'size-5' : 'size-4')}</button>`;
+  }
+  const trackPill = (e) => e.track
+    ? `<span class="inline-flex items-center gap-1.5 text-xs font-medium" style="color:color-mix(in oklab, ${e.color} 75%, currentColor)"><span class="size-2 rounded-full" style="background:${e.color}"></span>${esc(e.track)}</span>`
+    : '';
+  const speakersLine = (e) => e.persons.map((p) => esc(p.name)).join(', ');
+  function roomLabel(name) {
+    const r = data.roomByName[name];
+    return r && r.hall ? `${esc(name)} <span class="opacity-60">· ${esc(r.hall)}</span>` : esc(name);
+  }
+
+  // ---------------------------------------------------------------- Seitenleiste / Navigation
+  let sideAdvOpen = false;
+  let sideCalOpen = false;    // Tage unter „Programm-Kalender“ aufgeklappt
+  let sideGAdvOpen = false;   // „Erweitert“ in der Gruppe aufgeklappt
+  document.addEventListener('toggle', (ev) => { if (ev.target.matches && ev.target.matches('details[data-side-gadv]')) sideGAdvOpen = ev.target.open; }, true);
+  let sideGroupOpen = false;   // Gruppen-Status im Menü aufgeklappt
+  document.addEventListener('toggle', (ev) => { if (ev.target.matches && ev.target.matches('details[data-side-group]')) sideGroupOpen = ev.target.open; }, true);   // „Erweitert“ im Menü aufgeklappt (bleibt beim Neuzeichnen)
+  document.addEventListener('toggle', (ev) => { if (ev.target.matches && ev.target.matches('details[data-side-adv]')) sideAdvOpen = ev.target.open; }, true);
+  // „Annas Fahrplan“, bei s/ß/x/z am Ende „Max’ Fahrplan“; englisch „Anna’s schedule“
+  const planOf = (name) => EN ? `${name}’s schedule` : `${name}${/[sßxz]$/i.test(name) ? '’' : 's'} Fahrplan`;
+  function renderSidebar() {
+    const count = data ? myEvents().length : 0;
+    const navItem = (view, label, ic, badge) => {
+      const active = route.view === view;
+      return `<a href="${hashFor({ view, day: route.day })}" data-action="close-menu"
+        class="flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${active
+          ? 'bg-slate-200 text-slate-900 dark:bg-ink-800 dark:text-white'
+          : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-ink-850 dark:hover:text-slate-100'}">
+        ${icon(ic, 'size-[18px]')}<span class="flex-1">${label}</span>
+        ${badge ? `<span class="rounded-full bg-orange-500 px-2 py-0.5 text-xs font-semibold text-white">${badge}</span>` : ''}</a>`;
+    };
+    const days = data ? data.days.map((d) => {
+      const active = route.view === 'kalender' && route.day === d.index;
+      const mine = myEvents().filter((e) => e.day === d.index).length;
+      return `<a href="${hashFor({ view: 'kalender', day: d.index })}" data-action="close-menu"
+        class="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors ${active
+          ? 'font-medium text-slate-900 dark:text-white'
+          : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-ink-850 dark:hover:text-slate-100'}">
+        <span class="grid size-5 shrink-0 place-items-center rounded text-[11px] font-semibold ${active ? 'bg-orange-500 text-white' : 'border border-current opacity-80'}">${d.index}</span>
+        <span class="min-w-0 flex-1 truncate">${esc(d.label)}</span>
+        ${mine ? `<span class="text-xs font-semibold text-orange-500">${mine}</span>` : ''}</a>`;
+    }).join('') : '';
+    const themeBtns = THEMES.map((t) => {
+      const on = store.settings.theme === t.id;
+      return `<button type="button" data-action="theme" data-theme="${t.id}" title="${t.label}"
+        class="flex flex-1 flex-col items-center gap-1 rounded-md px-1 py-1.5 text-[11px] transition-colors ${on
+          ? 'bg-white text-slate-900 shadow-sm dark:bg-ink-700 dark:text-white'
+          : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}">${icon(t.icon, 'size-4')}${t.short}</button>`;
+    }).join('');
+    const fetched = store.meta.fetchedAt ? fStamp.format(store.meta.fetchedAt) : '–';
+    const curLang = store.settings.lang === 'de' || store.settings.lang === 'en' ? store.settings.lang : 'auto';
+    const langBtns = LANGS.map((x) => `<button type="button" data-action="lang" data-lang="${x.id}" title="${x.label}"
+        class="flex-1 rounded-md px-1 py-1 text-[11px] transition-colors ${curLang === x.id
+          ? 'bg-white text-slate-900 shadow-sm dark:bg-ink-700 dark:text-white'
+          : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}">${x.short}</button>`).join('');
+
+    const keepScroll = $('#sidebar [data-side-scroll]')?.scrollTop || 0;   // Position beim Neuzeichnen halten
+    $('#sidebar').innerHTML = `
+      <div class="flex h-14 items-center gap-3 px-4 lg:h-16">
+        <div class="grid size-9 place-items-center rounded-lg bg-orange-500 font-mono text-sm font-bold text-white shadow-sm">${esc((data?.acronym || '40c3').toUpperCase().slice(0, 4))}</div>
+        <div class="min-w-0 leading-tight">
+          <div class="truncate font-semibold">${group && group.name ? esc(planOf(group.name)) : L('Mein Fahrplan', 'My schedule')}</div>
+          <div class="truncate text-xs text-slate-500 dark:text-slate-400">${esc(data?.title || 'Chaos Communication Congress')}</div>
+        </div>
+        <button type="button" data-action="close-menu" class="ml-auto rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 lg:hidden dark:hover:bg-ink-800" aria-label="${L('Menü schließen', 'Close menu')}">${icon('x')}</button>
+      </div>
+      <div data-side-scroll class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3" style="padding-bottom:calc(1rem + env(safe-area-inset-bottom))">
+        <nav class="space-y-0.5">
+          <div class="flex items-center gap-1">
+            <div class="min-w-0 flex-1">${navItem('kalender', L('Programm-Kalender', 'Programme calendar'), 'calendar')}</div>
+            ${days ? `<button type="button" data-action="side-cal" aria-expanded="${sideCalOpen}" aria-label="${sideCalOpen ? L('Tage einklappen', 'Collapse days') : L('Tage zeigen', 'Show days')}"
+              class="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-slate-200/60 hover:text-slate-900 dark:hover:bg-ink-850 dark:hover:text-slate-100"><span class="block transition-transform ${sideCalOpen ? 'rotate-180' : ''}">${icon('chevron', 'size-4')}</span></button>` : ''}
+          </div>
+          ${days && sideCalOpen ? `<div class="ml-[1.4rem] space-y-0.5 border-l border-slate-200 pl-2 dark:border-ink-800">${days}</div>` : ''}
+          ${navItem('liste', L('Programm-Liste', 'Programme list'), 'list')}
+          ${navItem('mein', L('Mein Fahrplan', 'My schedule'), 'star', count || '')}
+          ${navItem('gruppe', L('Gesamtplan', 'Group plan'), 'users', group ? Object.keys(members).length + 1 : '')}
+          ${navItem('vortragende', L('Vortragende', 'Speakers'), 'mic')}
+          ${navItem('anleitung', L('Anleitung', 'Guide'), 'help')}
+        </nav>
+        <div class="mt-5 px-3 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">${L('Meine Daten', 'My data')}</div>
+        <div class="mt-1 space-y-0.5">
+          <button type="button" data-action="share" class="${sideItem}">${icon('share', 'size-[18px]')}${L('Link teilen', 'Share link')}</button>
+          <button type="button" data-action="paste-link" class="${sideItem}">${icon('download', 'size-[18px]')}${L('Link einfügen', 'Paste link')}</button>
+          <details data-side-adv class="group/adv" ${sideAdvOpen ? 'open' : ''}>
+            <summary class="${sideItem} cursor-pointer list-none [&::-webkit-details-marker]:hidden">${icon('gear', 'size-[18px]')}<span class="flex-1">${L('Erweitert', 'Advanced')}</span><span class="text-slate-400 transition-transform group-open/adv:rotate-180">${icon('chevron', 'size-4')}</span></summary>
+            <div class="ml-[1.4rem] mt-0.5 space-y-0.5 border-l border-slate-200 pl-2 dark:border-ink-800">
+              <button type="button" data-action="export" class="${sideItem}">${icon('download', 'size-[18px]')}${L('Export als JSON', 'Export as JSON')}</button>
+              <button type="button" data-action="import" class="${sideItem}">${icon('upload', 'size-[18px]')}${L('Import aus JSON', 'Import from JSON')}</button>
+              <button type="button" data-action="ics" class="${sideItem}">${icon('calendar', 'size-[18px]')}${L('In Kalender (.ics)', 'To calendar (.ics)')}</button>
+              <button type="button" data-action="reset-device" class="${sideItem} !text-red-600 dark:!text-red-400">${icon('refresh', 'size-[18px]')}${L('Gerät zurücksetzen', 'Reset device')}</button>
+            </div>
+          </details>
+        </div>
+
+        ${(() => {
+          const head = `<span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">${L('Gruppe', 'Group')}</span>`;
+          const h = groupHealth();
+          if (!h) return `<div class="mt-5 px-3">${head}</div>`;
+          // Status eingeklappt; nur Zustand mit Punkt sichtbar
+          return `<details data-side-group class="group/sg mt-5" ${sideGroupOpen ? 'open' : ''}>
+            <summary class="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-1 hover:bg-slate-200/60 dark:hover:bg-ink-850 [&::-webkit-details-marker]:hidden">
+              ${head}${groupDot()}<span class="text-xs font-medium ${HEALTH_TEXT[h.level]}">${esc(h.label)}</span>
+              <span class="ml-auto text-slate-400 transition-transform group-open/sg:rotate-180">${icon('chevron', 'size-4')}</span>
+            </summary>
+            <div class="px-3 pt-1 pb-1 text-xs text-slate-500 dark:text-slate-400">
+              ${h.why ? `<div class="mb-0.5 font-medium ${HEALTH_TEXT[h.level]}">${esc(h.why)}</div>` : ''}
+              ${esc(groupStatus())}<br><span data-save-badge>${saveBadge()}</span>
+            </div>
+          </details>`;
+        })()}
+        <div class="mt-1 space-y-0.5">${groupButtons(true)}</div>
+
+        <div class="mt-5 space-y-3 border-t border-slate-200 pt-4 dark:border-ink-800">
+        <div>
+          <div class="mb-1.5 px-3 text-xs text-slate-500 dark:text-slate-400">${L('Darstellung', 'Appearance')}</div>
+          <div class="flex gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-ink-850">${themeBtns}</div>
+        </div>
+        <div>
+          <div class="mb-1.5 px-3 text-xs text-slate-500 dark:text-slate-400">Sprache · Language</div>
+          <div class="flex gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-ink-850">${langBtns}</div>
+        </div>
+        <div class="flex items-center gap-2 pl-3 pr-1 text-xs text-slate-500 dark:text-slate-400">
+          <span class="min-w-0 flex-1 truncate" title="${esc(data?.version || '')}">${navigator.onLine ? '' : '<span class="mr-1 rounded bg-amber-500 px-1.5 py-0.5 font-semibold text-white">Offline</span>'}${L('Stand', 'Updated')}: ${fetched}</span>
+          <button type="button" data-action="refresh" class="rounded p-1 hover:bg-slate-200 dark:hover:bg-ink-800" title="${L('Fahrplan neu laden', 'Reload schedule')}">${icon('refresh', 'size-4')}</button>
+          <a href="${OFFICIAL_URL}" target="_blank" rel="noopener" class="rounded p-1 hover:bg-slate-200 dark:hover:bg-ink-800" title="${L('Offizieller Fahrplan', 'Official schedule')}">${icon('external', 'size-4')}</a>
+          <a href="${REPO_URL}" target="_blank" rel="noopener" class="rounded p-1 hover:bg-slate-200 dark:hover:bg-ink-800" title="${L('Quellcode auf GitHub', 'Source code on GitHub')}" aria-label="GitHub">${GITHUB_SVG('size-4')}</a>
+        </div>
+          <p class="px-3 text-[11px] leading-snug text-slate-400 dark:text-slate-500">${L('Inoffizielle Planungshilfe.', 'Unofficial planning aid.')}</p>
+          <p class="flex items-center gap-1 px-3 text-[11px] text-slate-400 dark:text-slate-500">Made with <span class="text-red-500" aria-label="love">♥</span> and <span role="img" aria-label="Claude" title="Claude">${SPARK_SVG('size-3.5')}</span></p>
+        </div>
+      </div>`;
+    if (keepScroll) $('#sidebar [data-side-scroll]').scrollTop = keepScroll;
+  }
+
+  function renderTopbar() {
+    const titles = { kalender: L('Kalender', 'Calendar'), liste: L('Programm', 'Programme'), mein: L('Mein Fahrplan', 'My schedule'), gruppe: L('Gesamtplan', 'Group plan'), vortragende: L('Vortragende', 'Speakers'), anleitung: L('Anleitung', 'Guide') };
+    $('#topbar').innerHTML = `
+      <button type="button" data-action="open-menu" class="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-ink-800" aria-label="${L('Menü', 'Menu')}">${icon('menu')}</button>
+      <div class="min-w-0 flex-1">
+        <div class="truncate font-semibold leading-tight">${titles[route.view]}</div>
+        <div class="truncate text-xs text-slate-500 dark:text-slate-400">${esc(data?.acronym?.toUpperCase() || '')} · ${data ? myEvents().length : 0} ${L('Talks gewählt', 'talks selected')}${navigator.onLine ? '' : ' · <span class="font-semibold text-amber-600 dark:text-amber-400">offline</span>'}${typeof group !== 'undefined' && group && group.name ? ` · <span data-save-badge>${saveBadge()}</span>` : ''}</div>
+      </div>`;
+  }
+
+  function renderBottomNav() {
+    const count = data ? myEvents().length : 0;
+    const item = (view, label, ic, badge) => {
+      const active = route.view === view;
+      return `<a href="${hashFor({ view, day: route.day })}" class="relative flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium ${active ? 'text-orange-500' : 'text-slate-500 dark:text-slate-400'}">
+        ${icon(ic, 'size-[22px]')}${label}
+        ${badge ? `<span class="absolute top-1 left-1/2 ml-2 rounded-full bg-orange-500 px-1.5 text-[10px] font-semibold leading-4 text-white">${badge}</span>` : ''}</a>`;
+    };
+    $('#bottomnav').innerHTML = item('kalender', L('Kalender', 'Calendar'), 'calendar') + item('liste', L('Liste', 'List'), 'list')
+      + item('mein', L('Mein Plan', 'My plan'), 'star', count || '') + item('gruppe', L('Gruppe', 'Group'), 'users', group ? Object.keys(members).length + 1 : '')
+      + item('vortragende', L('Personen', 'People'), 'mic');
+  }
+
+  // ---------------------------------------------------------------- Jetzt / Als Nächstes
+  function nowStatus() {
+    const t = now();
+    const list = myEvents();
+    const current = list.filter((e) => { const w = win(e); return t >= w.from && t < w.to; });
+    const next = list.find((e) => win(e).from > t);
+    return { t, current, next };
+  }
+  function renderNowCard(compact) {
+    if (!data) return '';
+    const { t, current, next } = nowStatus();
+    const confStart = data.days[0]?.start, confEnd = data.days[data.days.length - 1]?.end;
+    if (!current.length && !next) {
+      if (compact) return '';
+      if (t > confEnd) return '';
+      return Object.keys(store.sel).length ? '' : '';
+    }
+    const box = (label, e, sub, accent) => `
+      <button type="button" data-open="${esc(e.guid)}" class="flex min-w-0 flex-1 items-stretch gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm transition-shadow hover:shadow-md dark:border-ink-800 dark:bg-ink-900">
+        <span class="w-1.5 shrink-0 rounded-full" style="background:${e.color}"></span>
+        <span class="min-w-0 flex-1">
+          <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide ${accent}">${label}</span>
+          <span class="mt-0.5 block truncate font-semibold">${esc(e.title)}</span>
+          <span class="mt-0.5 block truncate text-sm text-slate-600 dark:text-slate-400">${sub}</span>
+        </span>
+      </button>`;
+    const parts = [];
+    current.forEach((e) => {
+      const w = win(e);
+      parts.push(box('<span class="relative flex size-2"><span class="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-75"></span><span class="relative inline-flex size-2 rounded-full bg-red-500"></span></span>' + L('Jetzt', 'Now'), e,
+        L(`${roomLabel(e.room)} · gehen um ${hm(w.to)} (noch ${Math.max(1, Math.round((w.to - t) / MIN))} min)`, `${roomLabel(e.room)} · leave at ${hm(w.to)} (${Math.max(1, Math.round((w.to - t) / MIN))} min left)`), 'text-red-500'));
+    });
+    if (next) {
+      const w = win(next);
+      parts.push(box(L('Als Nächstes', 'Up next'), next, `${hm(w.from)} ${relLabel(w.from - t)} · ${roomLabel(next.room)}`, 'text-orange-500'));
+    }
+    if (t < confStart && compact) return '';
+    return `<div class="flex flex-col gap-2 sm:flex-row">${parts.join('')}</div>`;
+  }
+
+  // ---------------------------------------------------------------- Kalender
+  function renderCalendar(opts) {
+    const day = data.days.find((d) => d.index === route.day) || data.days[0];
+    route.day = day.index;
+    const dayEvents = data.events.filter((e) => e.day === day.index);
+    const usedRooms = data.rooms.filter((r) => dayEvents.some((e) => e.room === r.name));
+    const hidden = store.settings.hiddenRooms || [];
+    let rooms = usedRooms.filter((r) => !hidden.includes(r.name));
+    if (!rooms.length) rooms = usedRooms;
+    const roomCol = {};
+    rooms.forEach((r, i) => { roomCol[r.name] = i + 2; });
+    const visible = dayEvents.filter((e) => roomCol[e.room]);
+    const conflicts = conflictMap();
+    const onlyMine = store.settings.onlyMine;
+
+    const half = 30 * MIN;
+    const t0 = Math.floor(Math.min(...visible.map((e) => e.start)) / half) * half;
+    const t1 = Math.ceil(Math.max(...visible.map((e) => e.end)) / half) * half;
+    const slices = Math.max(1, Math.round((t1 - t0) / (SLICE * MIN)));
+    const rowOf = (ms) => 2 + Math.round((ms - t0) / (SLICE * MIN));
+
+    const dayTabs = data.days.map((d) => {
+      const on = d.index === day.index;
+      return `<a href="${hashFor({ view: 'kalender', day: d.index })}" class="shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${on
+        ? 'border-orange-500 bg-orange-500 text-white'
+        : 'border-slate-200 text-slate-600 hover:border-slate-300 dark:border-ink-700 dark:text-slate-300 dark:hover:border-ink-700 dark:hover:bg-ink-850'}">
+        <span class="sm:hidden">${esc(d.weekday)} ${d.index}</span><span class="hidden sm:inline">${L('Tag', 'Day')} ${d.index} · ${esc(d.short)}</span></a>`;
+    }).join('');
+    const roomChips = usedRooms.map((r) => {
+      const off = hidden.includes(r.name);
+      return `<button type="button" data-action="room" data-room="${esc(r.name)}" class="shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${off
+        ? 'border-dashed border-slate-300 text-slate-400 dark:border-ink-700 dark:text-slate-500'
+        : 'border-slate-300 bg-slate-100 text-slate-700 dark:border-ink-700 dark:bg-ink-850 dark:text-slate-200'}">${esc(r.name)}</button>`;
+    }).join('');
+
+    const cells = [];
+    // Kopfzeile mit Räumen
+    cells.push(`<div class="sticky top-0 left-0 z-40 border-b border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-950" style="grid-row:1;grid-column:1"></div>`);
+    rooms.forEach((r) => {
+      cells.push(`<div class="sticky top-0 z-30 flex flex-col items-center justify-center border-b border-slate-200 bg-white/95 px-1 text-center backdrop-blur dark:border-ink-800 dark:bg-ink-950/95" style="grid-row:1;grid-column:${roomCol[r.name]}">
+        <span class="w-full truncate text-sm font-semibold">${esc(r.name)}</span>
+        ${r.hall ? `<span class="w-full truncate text-[11px] text-slate-500 dark:text-slate-400">${esc(r.hall)}</span>` : ''}</div>`);
+    });
+    // Zeitleiste und Linien
+    for (let t = t0; t < t1; t += half) {
+      const r = rowOf(t);
+      const full = Math.round((t - t0) / MIN) % 60 === 0 || hm(t).endsWith(':00');
+      cells.push(`<div class="pointer-events-none border-t ${full ? 'border-slate-200 dark:border-ink-800' : 'border-dashed border-slate-100 dark:border-ink-900'}" style="grid-row:${r};grid-column:2 / -1"></div>`);
+      cells.push(`<div class="sticky left-0 z-20 border-r border-slate-200 bg-white pt-1 pr-1.5 text-right text-xs tabular-nums ${full ? 'font-semibold text-slate-700 dark:text-slate-300' : 'text-slate-400 dark:text-slate-500'} dark:border-ink-800 dark:bg-ink-950" style="grid-row:${r} / span 6;grid-column:1">${hm(t)}</div>`);
+    }
+    // Veranstaltungen
+    visible.forEach((e) => {
+      const sel = isSel(e.guid);
+      const conf = sel && conflicts[e.guid];
+      const w = sel ? win(e) : null;
+      const fade = onlyMine && !sel;
+      cells.push(`
+      <div role="button" tabindex="0" data-open="${esc(e.guid)}"
+        class="group relative z-10 m-px flex min-w-0 overflow-hidden rounded-md border text-left shadow-xs transition-[box-shadow,opacity] hover:z-20 hover:shadow-md cursor-pointer
+          ${sel ? 'border-orange-500 ring-1 ring-orange-500 bg-orange-50 dark:bg-orange-500/10' : 'border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-900'}
+          ${fade ? 'opacity-30 hover:opacity-100' : ''}"
+        style="grid-row:${rowOf(e.start)} / ${Math.max(rowOf(e.end), rowOf(e.start) + 1)};grid-column:${roomCol[e.room]}">
+        <div class="hidden w-[4.25rem] shrink-0 flex-col gap-0.5 px-2 py-2 text-sm leading-tight tabular-nums text-slate-900 xl:flex" style="background:${e.color}">
+          <span class="font-semibold">${hm(e.start)}</span><span class="opacity-80">${durLabel(e.dur)}</span>
+        </div>
+        <div class="w-1 shrink-0 xl:hidden" style="background:${e.color}"></div>
+        <div class="flex min-w-0 flex-1 flex-col gap-0.5 px-2 py-1.5 xl:px-2.5 xl:py-2">
+          <div class="flex items-start gap-1.5">
+            <div class="min-w-0 flex-1">
+              <div class="text-[11px] font-semibold tabular-nums text-slate-500 xl:hidden dark:text-slate-400">${hm(e.start)} · ${durLabel(e.dur)}</div>
+              <h3 class="text-[13px] leading-snug font-semibold break-words text-pretty xl:text-sm">${esc(e.title)}</h3>
+            </div>
+            ${toggleButton(e)}
+          </div>
+          ${e.persons.length ? `<p class="line-clamp-2 text-xs leading-snug text-slate-600 dark:text-slate-400">${speakersLine(e)}</p>` : ''}
+          <div class="mt-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
+            ${trackPill(e)}
+            ${w && w.partial ? `<span class="text-[11px] font-medium text-orange-600 dark:text-orange-400">${icon('door', 'size-3 inline')} ${hm(w.from)}–${hm(w.to)}</span>` : ''}
+            ${conf ? `<span class="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400">${icon('alert', 'size-3')}${L('Überschneidung', 'Overlap')}</span>` : ''}
+            ${memberChips(e)}
+          </div>
+        </div>
+      </div>`);
+    });
+    // Jetzt-Linie
+    const t = now();
+    if (t >= t0 && t <= t1) {
+      cells.push(`<div id="now-line" class="pointer-events-none relative z-30 border-t-2 border-red-500" style="grid-row:${rowOf(t)};grid-column:1 / -1">
+        <span class="absolute -top-2.5 left-1 rounded bg-red-500 px-1 text-[10px] font-semibold leading-4 text-white">${hm(t)}</span></div>`);
+    }
+
+    const mineToday = myEvents().filter((e) => e.day === day.index).length;
+    const nowCard = renderNowCard(true);
+    $('#view').innerHTML = `
+      <div class="cal-wrap" style="width:max(100%, calc(3.25rem + ${rooms.length} * 9.5rem))">
+      <div class="cal-head z-40 border-b border-slate-200 bg-white px-3 pt-3 pb-3 sm:px-5 sm:pt-5 dark:border-ink-800 dark:bg-ink-950" style="width:${$('#main').clientWidth}px">
+        <div class="flex flex-wrap items-end gap-x-3 gap-y-1">
+          <h1 class="text-xl font-bold sm:text-2xl">${esc(day.label)}</h1>
+          <span class="pb-0.5 text-sm text-slate-500 dark:text-slate-400">${L(`Tag ${day.index} · ${visible.length} Veranstaltungen · ${mineToday} gewählt`, `Day ${day.index} · ${visible.length} events · ${mineToday} selected`)}</span>
+        </div>
+        ${nowCard ? `<div class="mt-3">${nowCard}</div>` : ''}
+        <div class="no-scrollbar -mx-3 mt-3 flex gap-2 overflow-x-auto px-3 sm:mx-0 sm:px-0">${dayTabs}</div>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <label class="inline-flex cursor-pointer items-center gap-2 rounded-full border border-slate-200 px-3 py-1 text-xs font-medium dark:border-ink-700">
+            <input type="checkbox" data-action="only-mine" ${onlyMine ? 'checked' : ''} class="size-3.5 accent-orange-500"> ${L('Nur meine hervorheben', 'Highlight mine only')}
+          </label>
+          <span class="mx-1 hidden h-4 w-px bg-slate-200 sm:block dark:bg-ink-700"></span>
+          <div class="flex w-full flex-wrap items-center gap-1.5"><span class="mr-0.5 text-xs text-slate-500 dark:text-slate-400">${L('Räume', 'Rooms')}:</span>${roomChips}</div>
+        </div>
+      </div>
+      <div class="cal-grid pb-24 lg:pb-8" style="grid-template-columns:3.25rem repeat(${rooms.length}, minmax(9.5rem, 1fr));grid-template-rows:3rem repeat(${slices}, minmax(0.45rem, auto));min-width:calc(3.25rem + ${rooms.length} * 9.5rem)">
+        ${cells.join('')}
+      </div>
+      </div>`;
+
+    if (opts && opts.scroll) {
+      requestAnimationFrame(() => {
+        const main = $('#main');
+        const line = $('#now-line');
+        if (line) main.scrollTop = Math.max(0, line.offsetTop - 160);
+        else main.scrollTop = 0;
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- Liste
+  const listState = { q: '', day: '', track: '', room: '', lang: '', mine: false, open: false };
+  function renderList() {
+    const sel = (key, label, all, options) => `
+      <label class="flex min-w-0 flex-col gap-1">
+        <span class="text-xs font-medium text-slate-500 dark:text-slate-400">${label}</span>
+        <select data-filter="${key}" class="${inputCls} min-w-0 ${listState[key] ? '!border-orange-500 font-medium' : ''}">
+          <option value="">${all}</option>
+          ${options.map(([v, l]) => `<option value="${esc(v)}" ${listState[key] === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+        </select>
+      </label>`;
+    const langs = [...new Set(data.events.flatMap((e) => e.language.split(',').map((s) => s.trim()).filter(Boolean)))].sort();
+    const nMore = ['track', 'room', 'lang'].filter((k) => listState[k]).length;
+    const anyFilter = nMore || listState.day || listState.mine || listState.q;
+    const pill = (on, attrs, label) => `<button type="button" ${attrs} class="shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${on
+      ? 'border-orange-500 bg-orange-500 text-white'
+      : 'border-slate-200 text-slate-700 hover:border-slate-300 dark:border-ink-700 dark:text-slate-300'}">${label}</button>`;
+    const dayPills = [pill(!listState.day, 'data-action="list-day" data-day=""', L('Alle Tage', 'All days'))]
+      .concat(data.days.map((d) => pill(listState.day === String(d.index), `data-action="list-day" data-day="${d.index}"`,
+        `<span class="sm:hidden">${esc(d.weekday)} ${d.index}</span><span class="hidden sm:inline">${L('Tag', 'Day')} ${d.index} · ${esc(d.short)}</span>`)))
+      .join('');
+    $('#view').innerHTML = `
+      <div class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-3 py-3 backdrop-blur sm:px-5 dark:border-ink-800 dark:bg-ink-950/95">
+        <h1 class="mb-3 hidden text-2xl font-bold lg:block">${L('Programm-Liste', 'Programme list')}</h1>
+        <div class="flex gap-2">
+          <div class="relative min-w-0 flex-1">
+            <span class="pointer-events-none absolute inset-y-0 left-3 grid place-items-center text-slate-400">${icon('search', 'size-4')}</span>
+            <input type="search" data-filter="q" value="${esc(listState.q)}" placeholder="${L('Titel, Person, Thema …', 'Title, person, topic …')}" class="${inputCls} pl-9">
+          </div>
+          <button type="button" data-action="list-filters" aria-expanded="${listState.open}" class="${btnSoft} relative shrink-0 sm:hidden ${listState.open || nMore ? '!border-orange-500 text-orange-600 dark:text-orange-400' : ''}">
+            ${icon('filter', 'size-4')}Filter${nMore ? `<span class="grid size-5 place-items-center rounded-full bg-orange-500 text-[11px] font-bold text-white">${nMore}</span>` : ''}
+          </button>
+        </div>
+        <div class="mt-2 flex flex-wrap gap-1.5">
+          ${dayPills}
+          ${pill(listState.mine, 'data-action="list-mine"', `${icon('star', 'size-3.5 inline -mt-0.5')} ${L('Nur meine', 'Mine only')}`)}
+        </div>
+        <div class="${listState.open ? 'grid' : 'hidden'} mt-3 grid-cols-2 gap-2 sm:mt-2 sm:grid sm:grid-cols-3">
+          <div class="col-span-2 sm:col-span-1">${sel('track', 'Track', L('Alle Tracks', 'All tracks'), data.tracks.map((t) => [t.name, t.name]))}</div>
+          ${sel('room', L('Raum', 'Room'), L('Alle Räume', 'All rooms'), data.rooms.filter((r) => data.events.some((e) => e.room === r.name)).map((r) => [r.name, r.name]))}
+          ${sel('lang', L('Sprache', 'Language'), L('Alle', 'All'), langs.map((l) => [l, l.toUpperCase()]))}
+        </div>
+        ${anyFilter ? `<button type="button" data-action="list-reset" class="mt-2 text-xs font-medium text-orange-600 underline underline-offset-2 dark:text-orange-400">${L('Alle Filter zurücksetzen', 'Reset all filters')}</button>` : ''}
+      </div>
+      <div id="list-results" class="pb-24 lg:pb-8"></div>`;
+    renderListResults();
+  }
+  function renderListResults() {
+    const q = listState.q.trim().toLowerCase();
+    const terms = q ? q.split(/\s+/) : [];
+    const res = data.events.filter((e) => {
+      if (listState.day && String(e.day) !== listState.day) return false;
+      if (listState.track && e.track !== listState.track) return false;
+      if (listState.room && e.room !== listState.room) return false;
+      if (listState.lang && !e.language.split(',').map((s) => s.trim()).includes(listState.lang)) return false;
+      if (listState.mine && !isSel(e.guid)) return false;
+      if (terms.length) {
+        const hay = `${e.title} ${e.subtitle} ${speakersLine(e)} ${e.track} ${e.room} ${e.type} ${e.abstract}`.toLowerCase();
+        if (!terms.every((t) => hay.includes(t))) return false;
+      }
+      return true;
+    });
+    const conflicts = conflictMap();
+    const groups = data.days.map((d) => ({ d, list: res.filter((e) => e.day === d.index) })).filter((g) => g.list.length);
+    const host = $('#list-results');
+    if (!host) return;
+    host.innerHTML = `
+      <div class="px-3 pt-3 text-sm text-slate-500 sm:px-5 dark:text-slate-400">${L(`${res.length} von ${data.events.length} Veranstaltungen`, `${res.length} of ${data.events.length} events`)}</div>
+      ${groups.map(({ d, list }) => `
+        <section>
+          <h2 class="sticky top-0 z-10 mt-2 bg-slate-50 px-3 py-1.5 text-sm font-semibold sm:px-5 dark:bg-ink-900">${esc(d.label)} <span class="font-normal text-slate-500">· ${L('Tag', 'Day')} ${d.index}</span></h2>
+          <div class="divide-y divide-slate-100 dark:divide-ink-850">
+            ${list.map((e) => listRow(e, conflicts)).join('')}
+          </div>
+        </section>`).join('')}
+      ${res.length ? '' : `<div class="p-10 text-center text-slate-500">${L('Nichts gefunden.', 'Nothing found.')}</div>`}`;
+  }
+  function listRow(e, conflicts) {
+    const sel = isSel(e.guid);
+    const past = e.end < now();
+    return `
+      <div role="button" tabindex="0" data-open="${esc(e.guid)}"
+        class="flex cursor-pointer items-start gap-3 px-3 py-3 transition-colors hover:bg-slate-50 sm:px-5 dark:hover:bg-ink-900 ${sel ? 'bg-orange-50/70 dark:bg-orange-500/5' : ''} ${past ? 'opacity-60' : ''}">
+        <div class="w-12 shrink-0 pt-0.5 text-sm tabular-nums leading-tight">
+          <div class="font-semibold">${hm(e.start)}</div>
+          <div class="text-xs text-slate-500 dark:text-slate-400">${durLabel(e.dur)}</div>
+        </div>
+        <div class="w-1 shrink-0 self-stretch rounded-full" style="background:${e.color}"></div>
+        <div class="min-w-0 flex-1">
+          <h3 class="font-semibold leading-snug text-pretty">${esc(e.title)}</h3>
+          ${e.subtitle ? `<p class="text-sm text-slate-600 dark:text-slate-400">${esc(e.subtitle)}</p>` : ''}
+          ${e.persons.length ? `<p class="mt-0.5 text-sm text-slate-600 dark:text-slate-400">${speakersLine(e)}</p>` : ''}
+          <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+            <span class="inline-flex items-center gap-1">${icon('pin', 'size-3.5')}${esc(e.room)}</span>
+            ${trackPill(e)}
+            ${e.language ? `<span>${langLabel(e.language)}</span>` : ''}
+            ${e.type && e.type !== 'Talk' ? `<span class="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-ink-800">${esc(e.type)}</span>` : ''}
+            ${sel && conflicts[e.guid] ? `<span class="inline-flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">${icon('alert', 'size-3.5')}${L('Überschneidung', 'Overlap')}</span>` : ''}
+            ${memberChips(e)}
+          </div>
+        </div>
+        ${toggleButton(e)}
+      </div>`;
+  }
+
+  // ---------------------------------------------------------------- Mein Fahrplan
+  // Home-Bildschirm-App, noch leer: zeigen, wie der Plan aus Safari herüberkommt
+  function appWelcome() {
+    if (!STANDALONE || Object.keys(store.sel).length || group) return '';
+    return `
+      <div class="mt-4 rounded-xl border border-orange-200 bg-orange-50 p-4 text-sm dark:border-orange-500/30 dark:bg-orange-500/10">
+        <div class="flex items-start gap-3">
+          <span class="grid size-8 shrink-0 place-items-center rounded-full bg-orange-500 text-white">${icon('phone', 'size-4')}</span>
+          <div class="min-w-0 flex-1">
+            <p class="font-semibold">${L('Plan aus Safari übernehmen', 'Bring your plan over from Safari')}</p>
+            <p class="mt-1 text-slate-700 dark:text-slate-300">${L('Die App hat einen eigenen Speicher, getrennt von Safari. So holst du deinen Plan herüber:', 'The app has its own storage, separate from Safari. To bring your plan over:')}</p>
+            <ol class="mt-1 list-decimal space-y-0.5 pl-5 text-slate-700 dark:text-slate-300">${L(`
+              <li>In Safari die Seite öffnen und <b>Link teilen</b> antippen.</li>
+              <li><b>„Für mich – aufs Handy“</b> (mit Gruppe) oder <b>„Fahrplan zeigen“</b> wählen und den Link kopieren.</li>
+              <li>Hierher zurück und <b>Link einfügen</b> antippen.</li>`, `
+              <li>Open the page in Safari and tap <b>Share link</b>.</li>
+              <li>Choose <b>“For me – to my phone”</b> (with a group) or <b>“Show schedule”</b> and copy the link.</li>
+              <li>Come back here and tap <b>Paste link</b>.</li>`)}
+            </ol>
+            <button type="button" data-action="paste-link" class="${btnPrimary} mt-3 py-1.5">${icon('download', 'size-4')}${L('Link einfügen', 'Paste link')}</button>
+          </div>
+        </div>
+      </div>`;
+  }
+  // Kompletter Reset NUR dieses Geräts: alle lokalen Daten weg, nichts wird gesendet.
+  // Andere Geräte und die Gruppe auf den Relays bleiben unberührt.
+  async function resetDevice() {
+    const n = Object.keys(store.sel).length;
+    lastDialogValue = '';
+    const c = await askChoice(L('Gerät zurücksetzen?', 'Reset this device?'), `${L(
+      `<p>Löscht <b>auf diesem Gerät</b>:</p>
+       <ul class="mt-1 list-disc space-y-0.5 pl-5">
+         <li>deine Auswahl${n ? ` (${n} Talk${n === 1 ? '' : 's'})` : ''} mit Zeiten und Notizen</li>
+         ${group ? `<li>die Gruppe, deinen Namen „${esc(group.name || '')}“ und deinen Schlüssel</li>` : ''}
+         <li>Einstellungen und den gespeicherten Fahrplan</li>
+       </ul>
+       <p class="mt-2"><b>Nicht betroffen:</b> deine anderen Geräte${group ? ' und die Gruppe – dein zuletzt geteilter Plan bleibt dort sichtbar' : ''}. ${group ? 'Ohne Geräte-Link kannst du hier nicht mehr als dieselbe Person beitreten.' : ''}</p>
+       <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Tipp: Vorher „Als JSON speichern“.</p>`,
+      `<p>Deletes <b>on this device</b>:</p>
+       <ul class="mt-1 list-disc space-y-0.5 pl-5">
+         <li>your selection${n ? ` (${n} talk${n === 1 ? '' : 's'})` : ''} with times and notes</li>
+         ${group ? `<li>the group, your name “${esc(group.name || '')}” and your key</li>` : ''}
+         <li>settings and the stored schedule</li>
+       </ul>
+       <p class="mt-2"><b>Not affected:</b> your other devices${group ? ' and the group – your last shared plan stays visible there' : ''}. ${group ? 'Without a device link you cannot rejoin here as the same person.' : ''}</p>
+       <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Tip: “Save as JSON” first.</p>`)}
+       <label class="mt-3 block text-xs font-medium text-slate-600 dark:text-slate-300">${L('Zum Bestätigen <b>reset</b> eingeben', 'Type <b>reset</b> to confirm')}
+         <input data-dlg-input class="${inputCls} mt-1" placeholder="reset" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+       </label>`,
+      [{ id: 'reset', label: L('Gerät zurücksetzen', 'Reset device'), danger: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
+    if (c !== 'reset') return;
+    if ((lastDialogValue || '').trim().toLowerCase() !== 'reset') { toast(L('Nicht zurückgesetzt – bitte genau „reset“ eingeben', 'Not reset – please type exactly “reset”'), 'warn'); return; }
+    clearTimeout(autoTimer);
+    resetting = true;
+    try {
+      Object.keys(localStorage).filter((k) => k.startsWith('fahrplan40c3')).forEach((k) => localStorage.removeItem(k));
+      Object.keys(sessionStorage).filter((k) => k.startsWith('fahrplan40c3')).forEach((k) => sessionStorage.removeItem(k));
+    } catch (e) { /* weiter */ }
+    // Offline-Speicher nur mit Netz leeren – sonst ginge die Seite offline gar nicht mehr
+    if (navigator.onLine && window.caches) {
+      try { await Promise.all((await caches.keys()).filter((k) => k.startsWith('fahrplan-')).map((k) => caches.delete(k))); } catch (e) { /* egal */ }
+    }
+    location.replace(location.pathname + location.search + '#/kalender');
+    setTimeout(() => location.reload(), 50);
+  }
+
+  // Einmaliger Hinweis beim ersten Start als Web-App (eigener Speicher, Gruppe fehlt)
+  const APP_INTRO_KEY = 'fahrplan40c3:appIntro';
+  async function appFirstRun() {
+    if (!STANDALONE || group) return;
+    try { if (localStorage.getItem(APP_INTRO_KEY)) return; localStorage.setItem(APP_INTRO_KEY, '1'); } catch (e) { return; }
+    if ($('#dialog-root').innerHTML) return;
+    const n = Object.keys(store.sel).length;
+    const c = await askChoice(L('Willkommen in der App', 'Welcome to the app'), L(
+      `${n ? `<p>Deine <b>${n} Talk${n === 1 ? '' : 's'}</b> sind übernommen.</p>` : ''}
+       <p class="${n ? 'mt-2' : ''}">Die App hat einen <b>eigenen Speicher</b>, getrennt vom Browser. Eine <b>Gruppe</b> und dein Name kommen deshalb nicht automatisch mit.</p>
+       <p class="mt-2">So holst du sie herüber: Im Browser <b>Link teilen → „Für mich – aufs Handy“</b> wählen, Link kopieren, hier <b>Link einfügen</b>.</p>
+       <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Später jederzeit im Menü unter „Link einfügen“.</p>`,
+      `${n ? `<p>Your <b>${n} talk${n === 1 ? '' : 's'}</b> came along.</p>` : ''}
+       <p class="${n ? 'mt-2' : ''}">The app has its <b>own storage</b>, separate from the browser. So a <b>group</b> and your name do not come along automatically.</p>
+       <p class="mt-2">To bring them over: in the browser choose <b>Share link → “For me – to my phone”</b>, copy the link, then tap <b>Paste link</b> here.</p>
+       <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">You can do this later from the menu under “Paste link”.</p>`),
+      [{ id: 'paste', label: L('Link einfügen', 'Paste link'), primary: true }, { id: null, label: n ? L('Nein danke, passt so', 'No thanks, all good') : L('Nein danke', 'No thanks') }]);
+    if (c === 'paste') pasteLink();
+  }
+  // Einen kopierten Link dieser Seite übernehmen (Plan-, Geräte- oder Einladungslink)
+  // joinOnly: nur Einladungs- oder Geräte-Links (mit Gruppenschlüssel g=)
+  // Kein Zugriff auf die Zwischenablage: immer direkt das Eingabefeld zeigen
+  async function pasteLink(joinOnly = false) {
+    const parse = (t) => {
+      const m = String(t || '').trim().match(/#\/?[a-z]+\?[^\s]*/);
+      const q = m ? m[0].split('?')[1] || '' : '';
+      return m && (joinOnly ? /(^|&)g=/ : /(^|[?&])(p|t|g)=/).test(q) ? m[0] : null;
+    };
+    lastDialogValue = '';
+    const ok = await askChoice(joinOnly ? L('Gruppe beitreten', 'Join group') : L('Link einfügen', 'Paste link'),
+        `${joinOnly
+          ? L('Füge den <b>Einladungslink</b> deiner Gruppe ein. Bist du schon in der Gruppe und willst nur dieses Gerät verbinden, nimm deinen Link „Für mich – aufs Handy“.', 'Paste your group’s <b>invite link</b>. If you are already in the group and only want to connect this device, use your “For me – to my phone” link.')
+          : L('Füge hier einen Link dieser Seite ein: „Für mich – aufs Handy“, einen Fahrplan-Link oder eine Einladung.', 'Paste a link from this site here: “For me – to my phone”, a schedule link or an invite.')}
+         <input data-dlg-input class="${inputCls} mt-3 font-mono text-xs" placeholder="https://…#/mein?…" autocomplete="off" autocapitalize="off" spellcheck="false">`,
+        [{ id: 'ok', label: L('Übernehmen', 'Apply'), primary: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
+    if (!ok) return;
+    const frag = parse(lastDialogValue);
+    if (!frag) { toast(joinOnly ? L('Das ist kein Einladungslink – bitte den ganzen Link kopieren', 'That is not an invite link – please copy the whole link') : L('Das ist kein Link dieser Seite – bitte den ganzen Link kopieren', 'That is not a link from this site – please copy the whole link'), 'warn'); return; }
+    history.replaceState(null, '', location.pathname + location.search + '#/mein');   // kein eigener Eintrag → wird als fremder Link behandelt
+    location.hash = frag;
+  }
+
+  function renderMine() {
+    const list = myEvents();
+    const miss = missing();
+    const conflicts = conflictMap();
+    const t = now();
+    const totalMin = list.reduce((s, e) => { const w = win(e); return s + (w.to - w.from) / MIN; }, 0);
+    const nConf = Object.keys(conflicts).length;
+
+    const stat = (value, label, cls = '') => `
+      <div class="rounded-xl border border-slate-200 bg-white p-3 dark:border-ink-800 dark:bg-ink-900">
+        <div class="whitespace-nowrap text-xl font-bold tabular-nums sm:text-2xl ${cls}">${value}</div>
+        <div class="text-xs text-slate-500 dark:text-slate-400">${label}</div>
+      </div>`;
+
+    const daySections = data.days.map((d) => {
+      const items = list.filter((e) => e.day === d.index);
+      if (!items.length) return '';
+      const rows = [];
+      items.forEach((e, i) => {
+        const w = win(e);
+        if (i > 0) {
+          const prev = items[i - 1];
+          const pw = win(prev);
+          const gap = Math.round((w.from - pw.to) / MIN);
+          const roomChange = prev.room !== e.room;
+          const hall = data.roomByName[e.room]?.hall ? ` (${esc(data.roomByName[e.room].hall)})` : '';
+          if (gap < 0) {
+            const where = roomChange ? `${L('Raumwechsel', 'Room change')} ${esc(prev.room)} → <strong>${esc(e.room)}</strong>${hall}` : `${L('im selben Raum', 'same room')} <strong>${esc(e.room)}</strong>`;
+            rows.push(gapRow('alert', L(`Überschneidung: ${-gap} min – entscheiden oder um <strong>${hm(w.from)}</strong> früher gehen · ${where}`, `Overlap: ${-gap} min – decide, or leave early at <strong>${hm(w.from)}</strong> · ${where}`), 'text-red-600 dark:text-red-400'));
+          } else if (gap > 0 || roomChange) {
+            const txt = [];
+            if (gap > 0) txt.push(gap >= 60 ? L(`${durLabel(gap)} frei`, `${durLabel(gap)} free`) : L(`${gap} min Pause`, `${gap} min break`));
+            if (roomChange) txt.push(`${L('Raumwechsel', 'Room change')} ${esc(prev.room)} → <strong>${esc(e.room)}</strong>${hall}`);
+            const tight = roomChange && gap < 10;
+            rows.push(gapRow(gap >= 45 ? 'coffee' : 'arrow', txt.join(' · ') + (tight ? L(' – knapp!', ' – tight!') : ''), tight ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'));
+          } else {
+            rows.push(gapRow('arrow', L('Direkt im selben Raum weiter', 'Straight on in the same room'), 'text-slate-500 dark:text-slate-400'));
+          }
+        }
+        rows.push(agendaItem(e, w, conflicts[e.guid], t));
+      });
+      const first = win(items[0]).from, last = win(items[items.length - 1]).to;
+      return `
+        <section class="mt-6">
+          <div class="mb-2 flex items-baseline gap-2">
+            <h2 class="text-lg font-bold">${esc(d.label)}</h2>
+            <span class="text-sm text-slate-500 dark:text-slate-400">${L('Tag', 'Day')} ${d.index} · ${items.length} Talk${items.length > 1 ? 's' : ''} · ${hm(first)}–${hm(last)}</span>
+          </div>
+          <ol class="relative space-y-1.5">${rows.join('')}</ol>
+        </section>`;
+    }).join('');
+
+    const empty = `
+      <div class="mt-8 rounded-2xl border border-dashed border-slate-300 p-8 text-center dark:border-ink-700">
+        <div class="mx-auto grid size-12 place-items-center rounded-full bg-orange-100 text-orange-500 dark:bg-orange-500/15">${icon('star', 'size-6')}</div>
+        <h2 class="mt-3 text-lg font-semibold">${L('Noch keine Talks gewählt', 'No talks selected yet')}</h2>
+        <p class="mx-auto mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">${L(`Tippe im Kalender oder in der Liste auf ${icon('plus', 'size-4 inline')}, um Talks in deinen Fahrplan zu übernehmen. Oder importiere einen gespeicherten Fahrplan.`, `Tap ${icon('plus', 'size-4 inline')} in the calendar or the list to add talks to your schedule. Or import a saved schedule.`)}</p>
+        <div class="mt-4 flex flex-wrap justify-center gap-2">
+          <a href="${hashFor({ view: 'kalender', day: route.day })}" class="${btnPrimary}">${icon('calendar', 'size-4')}${L('Zum Kalender', 'To the calendar')}</a>
+          <button type="button" data-action="import" class="${btnSoft}">${icon('upload', 'size-4')}${L('JSON importieren', 'Import JSON')}</button>
+        </div>
+      </div>`;
+
+    const missBox = miss.length ? `
+      <div class="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-500/40 dark:bg-amber-500/10">
+        <div class="flex items-start gap-2">${icon('alert', 'size-4 mt-0.5 text-amber-600')}
+          <div class="flex-1"><strong>${L(`${miss.length} gewählte${miss.length > 1 ? '' : 'r'} Talk${miss.length > 1 ? 's sind' : ' ist'} nicht mehr im Fahrplan:`, `${miss.length} selected talk${miss.length > 1 ? 's are' : ' is'} no longer in the schedule:`)}</strong>
+            <ul class="mt-1 list-disc pl-5">${miss.map((c) => `<li>Code <code>${esc(c)}</code>${store.sel[c].note ? ` <span class="opacity-70">(${esc(store.sel[c].note)})</span>` : ''}</li>`).join('')}</ul>
+          </div>
+          <button type="button" data-action="drop-missing" class="${btnSoft} py-1">${L('Entfernen', 'Remove')}</button>
+        </div>
+      </div>` : '';
+
+    const changed = list.filter((e) => changedInfo(e));
+    const changedBox = changed.length ? `
+      <div class="mt-4 rounded-xl border border-sky-300 bg-sky-50 p-3 text-sm dark:border-sky-500/40 dark:bg-sky-500/10">
+        <div class="flex items-start gap-2">${icon('refresh', 'size-4 mt-0.5 text-sky-600')}
+          <div class="flex-1"><strong>${L('Im Fahrplan geändert:', 'Changed in the schedule:')}</strong>
+            <ul class="mt-1 list-disc pl-5">${changed.map((e) => `<li><button type="button" data-open="${esc(e.guid)}" class="underline underline-offset-2">${esc(e.title)}</button> – ${esc(changedInfo(e))}</li>`).join('')}</ul>
+          </div>
+          <button type="button" data-action="ack-changes" class="${btnSoft} py-1">${L('Verstanden', 'Got it')}</button>
+        </div>
+      </div>` : '';
+
+    $('#view').innerHTML = `
+      <div class="mx-auto max-w-3xl px-3 py-4 pb-24 sm:px-5 lg:py-6 lg:pb-10">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="mr-auto text-2xl font-bold">${L('Mein Fahrplan', 'My schedule')}</h1>
+          <details class="no-print relative sm:hidden" data-menu>
+            <summary class="${btnSoft} list-none p-2 [&::-webkit-details-marker]:hidden" aria-label="${L('Einstellungen: Export, Import, Teilen', 'Settings: export, import, share')}">${icon('gear', 'size-5')}</summary>
+            <div class="absolute right-0 z-40 mt-2 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-ink-700 dark:bg-ink-900">
+              ${[
+                ['share', 'share', L('Link teilen', 'Share link'), ''],
+                ['ics', 'calendar', L('Kalenderdatei (.ics)', 'Calendar file (.ics)'), L('Für Handy-Kalender oder Outlook', 'For phone calendar or Outlook')],
+                ['export', 'download', L('Als JSON speichern', 'Save as JSON'), L('Sicherung deines Plans', 'Backup of your plan')],
+                ['import', 'upload', L('JSON laden', 'Load JSON'), ''],
+              ].map(([a, ic, l, sub]) => `<button type="button" data-action="${a}" class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm hover:bg-slate-50 dark:hover:bg-ink-850">${icon(ic, 'size-4 shrink-0 text-slate-500')}<span><span class="block font-medium">${l}</span>${sub ? `<span class="block text-xs text-slate-500 dark:text-slate-400">${sub}</span>` : ''}</span></button>`).join('')}
+              <div class="my-1 border-t border-slate-100 dark:border-ink-800"></div>
+              ${list.length || miss.length ? `<button type="button" data-action="clear" class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10">${icon('trash', 'size-4 shrink-0')}<span><span class="block">${L('Alle Talks entfernen', 'Remove all talks')}</span><span class="block text-xs font-normal opacity-75">${L('Gruppe und Einstellungen bleiben', 'Group and settings stay')}</span></span></button>` : ''}
+              <button type="button" data-action="reset-device" class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10">${icon('refresh', 'size-4 shrink-0')}<span><span class="block">${L('Gerät zurücksetzen', 'Reset device')}</span><span class="block text-xs font-normal opacity-75">${L('Alles auf diesem Gerät löschen', 'Delete everything on this device')}</span></span></button>
+            </div>
+          </details>
+          <div class="no-print hidden flex-wrap gap-1.5 sm:flex">
+            <button type="button" data-action="export" class="${btnSoft} py-1.5" title="${L('Als JSON speichern', 'Save as JSON')}">${icon('download', 'size-4')}<span>Export</span></button>
+            <button type="button" data-action="import" class="${btnSoft} py-1.5" title="${L('JSON laden', 'Load JSON')}">${icon('upload', 'size-4')}<span>Import</span></button>
+            <button type="button" data-action="ics" class="${btnSoft} py-1.5" title="${L('Kalenderdatei für Handy/Outlook', 'Calendar file for phone/Outlook')}">${icon('calendar', 'size-4')}<span>.ics</span></button>
+            <button type="button" data-action="share" class="${btnSoft} py-1.5" title="${L('Link mit deiner Auswahl', 'Link with your selection')}">${icon('share', 'size-4')}<span class="hidden sm:inline">${L('Teilen', 'Share')}</span></button>
+            ${list.length || miss.length ? `<button type="button" data-action="clear" class="${btnGhost} py-1.5 text-red-600 dark:text-red-400" title="${L('Alles entfernen', 'Remove all')}">${icon('trash', 'size-4')}</button>` : ''}
+          </div>
+        </div>
+        ${list.length ? `<div class="mt-4 grid grid-cols-3 gap-2">
+          ${stat(list.length, 'Talks')}
+          ${stat(durLabel(Math.round(totalMin)), L('im Saal', 'in the hall'))}
+          ${stat(nConf, nConf === 1 ? L('Überschneidung', 'overlap') : L('Überschneidungen', 'overlaps'), nConf ? 'text-red-600 dark:text-red-400' : '')}
+        </div>` : ''}
+        ${list.length ? `<div class="mt-3">${renderNowCard(false)}</div>` : ''}
+        ${appWelcome()}
+        ${renderGroupCard(true)}
+        ${changedBox}${missBox}
+        ${list.length ? daySections : empty}
+      </div>`;
+  }
+  function gapRow(ic, html, cls) {
+    return `<li class="flex items-start gap-2 py-1 pr-2 pl-[4.5rem] text-xs leading-snug ${cls}">${icon(ic, 'size-3.5 mt-px shrink-0')}<span>${html}</span></li>`;
+  }
+  function agendaItem(e, w, conf, t) {
+    const state = t >= w.to ? 'past' : t >= w.from ? 'now' : 'future';
+    const note = store.sel[e.code]?.note;
+    const ch = changedInfo(e);
+    return `
+      <li class="${state === 'past' ? 'opacity-55' : ''}">
+        <div role="button" tabindex="0" data-open="${esc(e.guid)}"
+          class="flex cursor-pointer items-stretch gap-3 rounded-xl border bg-white p-3 shadow-xs transition-shadow hover:shadow-md dark:bg-ink-900
+          ${state === 'now' ? 'border-red-500 ring-1 ring-red-500' : conf ? 'border-red-300 dark:border-red-500/50' : 'border-slate-200 dark:border-ink-800'}">
+          <div class="w-14 shrink-0 text-sm tabular-nums leading-tight">
+            <div class="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">${L('komme', 'arrive')}</div>
+            <div class="font-bold">${hm(w.from)}</div>
+            <div class="mt-1.5 text-[10px] font-semibold uppercase tracking-wide text-rose-600 dark:text-rose-400">${L('gehe', 'leave')}</div>
+            <div class="font-bold">${hm(w.to)}</div>
+          </div>
+          <div class="w-1 shrink-0 rounded-full" style="background:${e.color}"></div>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              ${state === 'now' ? `<span class="rounded bg-red-500 px-1.5 text-[11px] font-bold text-white">${L('JETZT', 'NOW')}</span>` : ''}
+              <span class="inline-flex items-center gap-1 text-sm font-semibold text-slate-700 dark:text-slate-200">${icon('pin', 'size-3.5')}${roomLabel(e.room)}</span>
+            </div>
+            <h3 class="mt-0.5 font-semibold leading-snug text-pretty">${esc(e.title)}</h3>
+            ${e.persons.length ? `<p class="text-sm text-slate-600 dark:text-slate-400">${speakersLine(e)}</p>` : ''}
+            <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+              <span>Talk ${hm(e.start)}–${hm(e.end)}</span>
+              ${w.partial ? `<span class="font-medium text-orange-600 dark:text-orange-400">${L(`nur ${durLabel(Math.round((w.to - w.from) / MIN))} von ${durLabel(e.dur)}`, `only ${durLabel(Math.round((w.to - w.from) / MIN))} of ${durLabel(e.dur)}`)}</span>` : ''}
+              ${trackPill(e)}
+              ${conf ? `<span class="inline-flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">${icon('alert', 'size-3.5')}${L('überschneidet', 'overlaps')}: ${conf.map((c) => esc(c.title)).join(', ')}</span>` : ''}
+              ${ch ? `<span class="font-semibold text-sky-600 dark:text-sky-400">${L('geändert', 'changed')}: ${esc(ch)}</span>` : ''}
+              ${memberChips(e)}
+            </div>
+            ${note ? `<p class="mt-1.5 rounded-lg bg-slate-50 px-2 py-1 text-sm whitespace-pre-line dark:bg-ink-850">${esc(note)}</p>` : ''}
+          </div>
+          ${toggleButton(e)}
+        </div>
+      </li>`;
+  }
+
+  // ---------------------------------------------------------------- Vortragende
+  let speakerQuery = '';
+  function renderSpeakers() {
+    $('#view').innerHTML = `
+      <div class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-3 py-3 backdrop-blur sm:px-5 dark:border-ink-800 dark:bg-ink-950/95">
+        <h1 class="mb-3 hidden text-2xl font-bold lg:block">${L('Vortragende', 'Speakers')}</h1>
+        <div class="relative">
+          <span class="pointer-events-none absolute inset-y-0 left-3 grid place-items-center text-slate-400">${icon('search', 'size-4')}</span>
+          <input type="search" data-speaker-q value="${esc(speakerQuery)}" placeholder="${L('Name suchen …', 'Search name …')}" class="${inputCls} pl-9">
+        </div>
+      </div>
+      <div id="speaker-results" class="grid grid-cols-1 gap-3 p-3 pb-24 sm:grid-cols-2 sm:p-5 xl:grid-cols-3 lg:pb-8"></div>`;
+    renderSpeakerResults();
+  }
+  function renderSpeakerResults() {
+    const q = speakerQuery.trim().toLowerCase();
+    const res = data.speakers.filter((p) => !q || p.name.toLowerCase().includes(q) || p.events.some((e) => e.title.toLowerCase().includes(q)));
+    const host = $('#speaker-results');
+    if (!host) return;
+    host.innerHTML = res.map((p) => `
+      <div class="min-w-0 break-words rounded-xl border border-slate-200 bg-white p-3 dark:border-ink-800 dark:bg-ink-900">
+        <div class="flex items-center gap-3">
+          ${avatar(p, 'size-11')}
+          <div class="min-w-0">
+            <div class="truncate font-semibold">${esc(p.name)}</div>
+            <div class="text-xs text-slate-500 dark:text-slate-400">${L(`${p.events.length} Veranstaltung${p.events.length > 1 ? 'en' : ''}`, `${p.events.length} event${p.events.length > 1 ? 's' : ''}`)}</div>
+          </div>
+        </div>
+        ${p.biography ? `<p class="mt-2 line-clamp-3 text-sm text-slate-600 dark:text-slate-400">${esc(p.biography)}</p>` : ''}
+        <div class="mt-2 space-y-1">
+          ${p.events.map((e) => `
+            <div class="flex items-center gap-2">
+              <button type="button" data-open="${esc(e.guid)}" class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-ink-850">
+                <span class="w-1 self-stretch rounded-full" style="background:${e.color}"></span>
+                <span class="min-w-0 flex-1"><span class="block truncate font-medium">${esc(e.title)}</span>
+                <span class="block text-xs text-slate-500 dark:text-slate-400">${esc(data.days.find((d) => d.index === e.day)?.weekday || '')} ${hm(e.start)} · ${esc(e.room)}</span></span>
+              </button>
+              ${toggleButton(e)}
+            </div>`).join('')}
+        </div>
+      </div>`).join('') || `<div class="col-span-full p-10 text-center text-slate-500">${L('Niemand gefunden.', 'Nobody found.')}</div>`;
+  }
+  function avatar(p, size) {
+    const initials = p.name.split(/\s+/).map((s) => s[0]).join('').slice(0, 2).toUpperCase();
+    return p.avatar
+      ? `<img src="${esc(p.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer" class="${size} shrink-0 rounded-full bg-slate-200 object-cover dark:bg-ink-800" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'${size} shrink-0 grid place-items-center rounded-full bg-slate-200 text-sm font-semibold dark:bg-ink-800',textContent:'${esc(initials)}'}))">`
+      : `<span class="${size} grid shrink-0 place-items-center rounded-full bg-slate-200 text-sm font-semibold dark:bg-ink-800">${esc(initials)}</span>`;
+  }
+
+  // ---------------------------------------------------------------- Detailansicht
+  function renderModal() {
+    const root = $('#modal-root');
+    const e = route.e && data ? (data.byGuid[route.e] || data.byCode[route.e]) : null;
+    if (!e) { root.innerHTML = ''; document.body.style.overflow = ''; return; }
+    const sel = isSel(e.guid);
+    const w = win(e);
+    const conf = sel && conflictMap()[e.guid];
+    const day = data.days.find((d) => d.index === e.day);
+    const s = store.sel[e.code] || {};
+    const ch = changedInfo(e);
+    const others = data.events.filter((o) => o.guid !== e.guid && o.start < e.end && e.start < o.end);
+
+    root.innerHTML = `
+      <div class="below-top fixed inset-0 z-[80] flex items-end justify-center sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-label="${esc(e.title)}">
+        <div class="absolute inset-0 bg-slate-900/50 backdrop-blur-[2px]" data-action="close-detail"></div>
+        <div class="sheet-max relative flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl dark:bg-ink-900">
+          <div class="h-1.5 shrink-0" style="background:${e.color}"></div>
+          <div class="flex items-start gap-3 border-b border-slate-200 px-4 py-3 sm:px-6 dark:border-ink-800">
+            <div class="min-w-0 flex-1">
+              <div class="text-sm text-slate-500 dark:text-slate-400">${esc(day?.label || '')} · <span class="font-semibold text-slate-800 tabular-nums dark:text-slate-200">${hm(e.start)}–${hm(e.end)}</span> · ${durLabel(e.dur)}</div>
+              <h2 class="mt-0.5 text-xl leading-snug font-bold text-pretty">${esc(e.title)}</h2>
+              ${e.subtitle ? `<p class="mt-0.5 text-slate-600 dark:text-slate-400">${esc(e.subtitle)}</p>` : ''}
+            </div>
+            <button type="button" data-action="close-detail" class="-mr-2 rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-ink-800" aria-label="${L('Schließen', 'Close')}">${icon('x')}</button>
+          </div>
+          <div class="sheet-body min-h-0 flex-1 overflow-y-auto overscroll-contain break-words px-4 py-4 sm:px-6">
+            <div class="flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
+              <span class="inline-flex items-center gap-1.5 font-medium">${icon('pin', 'size-4')}${roomLabel(e.room)}</span>
+              ${trackPill(e)}
+              ${e.language ? `<span class="text-slate-600 dark:text-slate-400">${L('Sprache', 'Language')}: ${langLabel(e.language)}</span>` : ''}
+              ${e.type ? `<span class="text-slate-600 dark:text-slate-400">${esc(e.type)}</span>` : ''}
+              ${e.doNotRecord ? `<span class="text-slate-600 dark:text-slate-400">${L('keine Aufzeichnung', 'not recorded')}</span>` : ''}
+            </div>
+
+            <div class="mt-4 rounded-xl border p-3 ${sel ? 'border-orange-300 bg-orange-50 dark:border-orange-500/40 dark:bg-orange-500/10' : 'border-slate-200 bg-slate-50 dark:border-ink-800 dark:bg-ink-850'}">
+              <div class="flex items-center gap-3">
+                ${toggleButton(e, 'lg')}
+                <div class="min-w-0 flex-1">
+                  <div class="font-semibold">${sel ? L('In meinem Fahrplan', 'In my schedule') : L('Nicht in meinem Fahrplan', 'Not in my schedule')}</div>
+                  <div class="text-sm text-slate-600 dark:text-slate-400">${sel ? L(`Ich komme ${hm(w.from)} und gehe ${hm(w.to)}`, `I arrive ${hm(w.from)} and leave ${hm(w.to)}`) : L('Tippe auf +, um den Talk zu übernehmen.', 'Tap + to add this talk.')}</div>
+                </div>
+              </div>
+              ${sel ? `
+              <div class="mt-3 grid grid-cols-2 gap-2">
+                <label class="text-xs font-medium text-slate-600 dark:text-slate-400">${L('Ich komme um', 'I arrive at')}
+                  <input type="time" data-field="arrive" value="${hm(w.from)}" class="${inputCls} mt-1 tabular-nums">
+                </label>
+                <label class="text-xs font-medium text-slate-600 dark:text-slate-400">${L('Ich gehe um', 'I leave at')}
+                  <input type="time" data-field="leave" value="${hm(w.to)}" class="${inputCls} mt-1 tabular-nums">
+                </label>
+              </div>
+              ${w.partial ? `<button type="button" data-action="reset-window" class="mt-2 text-xs font-medium text-orange-600 underline underline-offset-2 dark:text-orange-400">${L(`Ganzen Talk (${hm(e.start)}–${hm(e.end)}) ansehen`, `Watch the whole talk (${hm(e.start)}–${hm(e.end)})`)}</button>` : ''}
+              <label class="mt-3 block text-xs font-medium text-slate-600 dark:text-slate-400">${L('Notiz', 'Note')}
+                <textarea data-field="note" rows="2" placeholder="${L('z. B. früh da sein, Fragen, mit wem …', 'e.g. be early, questions, with whom …')}" class="${inputCls} mt-1">${esc(s.note || '')}</textarea>
+              </label>
+              ${conf ? `<div class="mt-3 flex items-start gap-2 text-sm text-red-600 dark:text-red-400">${icon('alert', 'size-4 mt-0.5')}<div>${L('Überschneidet sich mit', 'Overlaps with')}: ${conf.map((c) => `<button type="button" data-open="${esc(c.guid)}" class="font-semibold underline underline-offset-2">${esc(c.title)}</button> (${hm(win(c).from)}–${hm(win(c).to)}, ${esc(c.room)})`).join(', ')}</div></div>` : ''}
+              ${ch ? `<div class="mt-3 flex items-center gap-2 text-sm text-sky-700 dark:text-sky-300">${icon('refresh', 'size-4')}<span class="flex-1">${L('Geändert seit dem Hinzufügen', 'Changed since you added it')}: ${esc(ch)}</span><button type="button" data-action="ack-one" class="underline">OK</button></div>` : ''}
+              ` : ''}
+            </div>
+
+            ${group && othersFor(e).length ? `
+            <div class="mt-4">
+              <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">${L('Aus deiner Gruppe dabei', 'From your group')}</h3>
+              <div class="mt-2 flex flex-wrap gap-2">${othersFor(e).map((o) => `<span class="inline-flex items-center gap-1.5 text-sm"><span class="grid size-6 place-items-center rounded-full text-[10px] font-semibold text-white" style="background:${memberColor(o.pk)}">${esc(initials(o.name))}</span>${esc(o.name)} <span class="text-xs tabular-nums text-slate-500">${hm(o.w.from)}–${hm(o.w.to)}</span></span>`).join('')}</div>
+            </div>` : ''}
+
+            ${e.persons.length ? `
+            <div class="mt-5">
+              <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">${L('Vortragende', 'Speakers')}</h3>
+              <div class="mt-2 space-y-3">${e.persons.map((p) => `
+                <div class="flex gap-3">
+                  ${avatar(p, 'size-10')}
+                  <div class="min-w-0 flex-1">
+                    <div class="font-semibold">${esc(p.name)}</div>
+                    ${p.biography ? `<p class="line-clamp-4 text-sm text-slate-600 dark:text-slate-400">${esc(p.biography)}</p>` : ''}
+                  </div>
+                </div>`).join('')}</div>
+            </div>` : ''}
+
+            ${e.abstract ? `<div class="prose-lite mt-5 font-medium leading-relaxed">${md(e.abstract)}</div>` : ''}
+            ${e.description ? `<div class="prose-lite mt-3 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">${md(e.description)}</div>` : ''}
+
+            ${others.length ? `
+            <div class="mt-5">
+              <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">${L('Gleichzeitig läuft', 'At the same time')}</h3>
+              <div class="mt-2 space-y-1">${others.map((o) => `
+                <div class="flex items-center gap-2">
+                  <button type="button" data-open="${esc(o.guid)}" class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-ink-850">
+                    <span class="w-1 self-stretch rounded-full" style="background:${o.color}"></span>
+                    <span class="min-w-0 flex-1"><span class="block truncate font-medium">${esc(o.title)}</span>
+                    <span class="block text-xs text-slate-500 dark:text-slate-400">${hm(o.start)}–${hm(o.end)} · ${esc(o.room)}</span></span>
+                  </button>
+                  ${toggleButton(o)}
+                </div>`).join('')}</div>
+            </div>` : ''}
+
+            <div class="mt-5 flex flex-wrap gap-2 pb-2">
+              ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener" class="${btnSoft}">${icon('external', 'size-4')}${L('Im Congress-Hub', 'In the Congress Hub')}</a>` : ''}
+              ${e.origin ? `<a href="${esc(e.origin)}" target="_blank" rel="noopener" class="${btnSoft}">${icon('external', 'size-4')}${L('Einreichung', 'Submission')}</a>` : ''}
+              ${(e.links || []).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="${btnSoft} max-w-full">${icon('external', 'size-4 shrink-0')}<span class="truncate">${esc(l.title || 'Link')}</span></a>`).join('')}
+            </div>
+          </div>
+        </div>
+      </div>`;
+    document.body.style.overflow = 'hidden';
+  }
+
+  // Uhrzeit aus einem <input type="time"> auf den Talk beziehen (auch über Mitternacht)
+  function timeToMs(e, value) {
+    const [h, m] = value.split(':').map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    const [sh, sm] = hm(e.start).split(':').map(Number);
+    let diff = (h * 60 + m) - (sh * 60 + sm);
+    if (diff < -720) diff += 1440;
+    if (diff > 720) diff -= 1440;
+    return e.start + diff * MIN;
+  }
+
+  // ---------------------------------------------------------------- Import / Export
+  function exportObject() {
+    const talks = Object.entries(store.sel).map(([code, s]) => {
+      const e = data.byCode[code];
+      const w = e ? win(e) : null;
+      return {
+        code, guid: e?.guid || null, title: e?.title || null, room: e?.room || null,
+        start: e ? new Date(e.start).toISOString() : null,
+        end: e ? new Date(e.end).toISOString() : null,
+        arrive: w ? hm(w.from) : null, leave: w ? hm(w.to) : null,
+        arriveOffset: w ? w.a : (s.a || 0), leaveOffset: w ? w.l : (s.l ?? null),
+        note: s.note || '',
+      };
+    }).sort((a, b) => String(a.start).localeCompare(String(b.start)));
+    return {
+      app: 'mein-fahrplan', format: 1,
+      conference: data.acronym, scheduleVersion: data.version,
+      exportedAt: new Date().toISOString(),
+      talks,
+      link: shareUrl(),
+      settings: { hiddenRooms: store.settings.hiddenRooms, onlyMine: store.settings.onlyMine },
+    };
+  }
+  function download(name, content, type) {
+    const blob = new Blob([content], { type });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function doExport() {
+    const stamp = new Date().toISOString().slice(0, 10);
+    download(`mein-fahrplan-${data.acronym}-${stamp}.json`, JSON.stringify(exportObject(), null, 2), 'application/json');
+    toast(L('Fahrplan als JSON exportiert', 'Schedule exported as JSON'));
+  }
+
+  function parseImport(obj) {
+    let items = [];
+    if (Array.isArray(obj)) items = obj;
+    else if (obj && Array.isArray(obj.talks)) items = obj.talks;
+    else if (obj && obj.sel && typeof obj.sel === 'object') items = Object.entries(obj.sel).map(([guid, v]) => Object.assign({ guid }, v));
+    const out = {};
+    let unknown = 0;
+    for (const it of items) {
+      const ref = typeof it === 'string' ? { guid: it, code: it } : (it || {});
+      const e = data.byGuid[ref.guid] || data.byCode[ref.code] || data.byGuid[ref.id] || data.byCode[ref.id];
+      if (!e) {
+        const code = typeof ref.code === 'string' && /^[A-Za-z0-9_-]+$/.test(ref.code) ? ref.code : null;
+        if (code) out[code] = { a: 0, l: null, note: typeof ref.note === 'string' ? ref.note : '' };
+        unknown++;
+        continue;
+      }
+      let a = Number.isFinite(ref.arriveOffset) ? ref.arriveOffset : Number.isFinite(ref.a) ? ref.a : null;
+      let l = Number.isFinite(ref.leaveOffset) ? ref.leaveOffset : Number.isFinite(ref.l) ? ref.l : null;
+      if (a === null && typeof ref.arrive === 'string') { const ms = timeToMs(e, ref.arrive); if (ms !== null) a = (ms - e.start) / MIN; }
+      if (l === null && typeof ref.leave === 'string') { const ms = timeToMs(e, ref.leave); if (ms !== null) l = (ms - e.start) / MIN; }
+      a = clamp(Math.round(a || 0), 0, e.dur);
+      l = clamp(Math.round(l === null ? e.dur : l), a, e.dur);
+      out[e.code] = snapshot(e, { a, l, note: typeof ref.note === 'string' ? ref.note : '' });
+    }
+    return { sel: out, count: Object.keys(out).length, unknown, settings: obj && obj.settings };
+  }
+  async function applyImport(result, sourceLabel) {
+    if (!result.count) { toast(L('Keine passenden Talks in der Datei gefunden', 'No matching talks found in the file'), 'error'); return; }
+    const existing = Object.keys(store.sel).length;
+    let mode = 'replace';
+    if (existing) {
+      mode = await askChoice(`${result.count} Talks ${sourceLabel}`,
+        L(`Du hast schon ${existing} Talks gewählt. Sollen die importierten Talks dazukommen oder deine Auswahl ersetzen?`, `You already have ${existing} talks selected. Add the imported talks or replace your selection?`),
+        [{ id: 'merge', label: L('Zusammenführen', 'Merge'), primary: true }, { id: 'replace', label: L('Ersetzen', 'Replace') }, { id: null, label: L('Abbrechen', 'Cancel') }]);
+      if (!mode) return;
+    }
+    store.sel = mode === 'merge' ? Object.assign({}, store.sel, result.sel) : result.sel;
+    if (result.settings && Array.isArray(result.settings.hiddenRooms) && mode === 'replace') store.settings.hiddenRooms = result.settings.hiddenRooms;
+    save();
+    toast(L(`${result.count} Talks importiert${result.unknown ? ` (${result.unknown} unbekannt)` : ''}`, `${result.count} talks imported${result.unknown ? ` (${result.unknown} unknown)` : ''}`));
+    go({ view: 'mein' });
+    render();
+  }
+  function doImport() { const inp = $('#import-file'); inp.value = ''; inp.click(); }
+  $('#import-file').addEventListener('change', async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    try {
+      const obj = JSON.parse(await file.text());
+      await applyImport(parseImport(obj), L('in der Datei', 'in the file'));
+    } catch (err) {
+      toast(L('Die Datei ist kein gültiges JSON', 'The file is not valid JSON'), 'error');
+    }
+  });
+
+  // Teilen: die Adresse IST der Fahrplan (#/mein?t=CODE~komme~gehe~notiz,…)
+  async function doShare() {
+    if (group && group.meSk) {
+      const c = await askChoice(L('Link teilen', 'Share link'), L('Wofür ist der Link?', 'What is the link for?'),
+        [{ id: 'device', label: L('Für mich – aufs Handy', 'For me – to my phone'), primary: true },
+         { id: 'plan', label: L('Fahrplan zeigen (nur lesen)', 'Show schedule (read only)') },
+         { id: 'invite', label: L('Zur Gruppe einladen', 'Invite to the group') },
+         { id: null, label: L('Abbrechen', 'Cancel') }]);
+      if (c === 'device') return showDevice();
+      if (c === 'invite') return showInvite(false);
+      if (c !== 'plan') return;
+    }
+    if (!Object.keys(store.sel).length) { toast(L('Wähle zuerst ein paar Talks aus', 'Select some talks first'), 'warn'); return; }
+    const url = shareUrl('mein');
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+      try { await navigator.share({ title: L('Mein 40C3-Fahrplan', 'My 40C3 schedule'), url }); return; } catch (e) { /* abgebrochen */ }
+    }
+    try { await navigator.clipboard.writeText(url); toast(L('Link kopiert – enthält deine Talks, Zeiten und Notizen', 'Link copied – contains your talks, times and notes')); }
+    catch (e) { await askChoice(L('Link zum Teilen', 'Link to share'), `<input readonly value="${esc(url)}" class="${inputCls}" onclick="this.select()">`, [{ id: 1, label: L('Fertig', 'Done'), primary: true }]); }
+  }
+
+
+  // ---------------------------------------------------------------- Gruppe (Nostr, Logik in group.js)
+  // Jede Person hat einen eigenen Schlüssel und Namen und veröffentlicht nur
+  // ihren eigenen Plan (dasselbe kompakte p-Format wie in der URL). Der
+  // Gruppenschlüssel aus dem Einladungslink (#/mein?g=<hex>) verschlüsselt und
+  // verbindet die Pläne. Er wird in localStorage gemerkt und aus der Adresse
+  // entfernt – so landet er nicht in normalen Plan-Links.
+  const GROUP_KEY = 'fahrplan40c3:group';
+  const groupUi = { busy: '', error: '', saving: false };
+  const MEMBER_COLORS = ['#8b5cf6', '#0ea5e9', '#10b981', '#f43f5e', '#f59e0b', '#6366f1', '#14b8a6', '#ec4899'];
+  let groupInUrl = false; // nur wenn localStorage nicht geht
+  // group = { skHex (Gruppe), meSk, mePk, name, base, syncedKey, lastSave, lastLoad, members: {pk: {name, p, created_at}} }
+  let group = loadGroup();
+  let members = {}; // pk -> { name, created_at, sel } (entpackt, ohne mich)
+  function loadGroup() {
+    try {
+      const g = JSON.parse(localStorage.getItem(GROUP_KEY));
+      return g && /^[0-9a-f]{64}$/.test(g.skHex) ? g : null;
+    } catch (e) { return null; }
+  }
+  function saveGroup() {
+    if (resetting) return;
+    try {
+      if (group) localStorage.setItem(GROUP_KEY, JSON.stringify(group));
+      else localStorage.removeItem(GROUP_KEY);
+      groupInUrl = false;
+    } catch (e) { groupInUrl = !!group; }
+  }
+  const inviteUrl = () => location.origin + location.pathname + '#/mein?g=' + group.skHex;
+  // Geräte-Link: Gruppe + MEIN privater Schlüssel + Name. Damit ist man auf dem
+  // zweiten Gerät dieselbe Person und bearbeitet denselben Plan. Nur für sich selbst!
+  // Der Link trägt außerdem den aktuellen Plan dieses Geräts (Master-Version)
+  // und seinen Zeitpunkt (t): Neuere Stände aus der Gruppe gewinnen später trotzdem.
+  const deviceUrl = () => location.origin + location.pathname
+    + `#/mein?g=${group.skHex}&ich=${group.meSk}&n=${encodeURIComponent(group.name || '')}`
+    + `&p=${encodeSel(store.sel)}&t=${Math.floor(Date.now() / 1000)}`;
+  function deviceFromHash() {
+    const q = location.hash.split('?')[1] || '';
+    const g = rawParam(q, 'g'), me = rawParam(q, 'ich');
+    if (!g || !me || !/^[0-9a-fA-F]{64}$/.test(g) || !/^[0-9a-fA-F]{64}$/.test(me)) return null;
+    let name = '';
+    try { name = decodeURIComponent(rawParam(q, 'n') || '').trim().slice(0, 40); } catch (e) { name = ''; }
+    const t = parseInt(rawParam(q, 't'), 10);
+    return { g: g.toLowerCase(), me: me.toLowerCase(), name, p: rawParam(q, 'p'), t: Number.isFinite(t) ? t : 0 };
+  }
+  const groupDirty = () => !!group && selKey(store.sel) !== (group.syncedKey ?? selKey({}));
+  const memberColor = (pk) => MEMBER_COLORS[parseInt(String(pk).slice(0, 6), 16) % MEMBER_COLORS.length];
+  const initials = (name) => String(name || '?').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?';
+  function groupFromHash() {
+    if (deviceFromHash()) return null;
+    const g = rawParam(location.hash.split('?')[1] || '', 'g');
+    return g && /^[0-9a-fA-F]{64}$/.test(g) ? g.toLowerCase() : null;
+  }
+  function groupLib() {
+    if (window.FahrplanGroup) return Promise.resolve(window.FahrplanGroup);
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(L('Gruppenfunktion konnte nicht geladen werden', 'Group feature could not be loaded'))), 8000);
+      window.addEventListener('fahrplan-group-ready', () => { clearTimeout(t); resolve(window.FahrplanGroup); }, { once: true });
+    });
+  }
+  // Während man tippt, nicht alles neu zeichnen (Fokus bliebe sonst nicht erhalten)
+  function rerender() {
+    const busy = document.activeElement && document.activeElement.matches('input, textarea, select');
+    if (busy) { renderSidebar(); return; }
+    render();
+  }
+  async function runGroup(kind, fn, quiet) {
+    if (groupUi.busy) return;
+    groupUi.busy = kind; groupUi.error = ''; rerender();
+    try { await fn(); } catch (e) {
+      groupUi.error = (e && e.message) || String(e);
+      if (!quiet) toast(groupUi.error, 'error');
+    } finally { groupUi.busy = ''; rerender(); }
+  }
+
+  // Mitglieder aus dem Cache bzw. vom Relay entpacken (ohne mich selbst)
+  async function setMembers(list) {
+    const next = {};
+    for (const [pk, m] of Object.entries(list)) {
+      if (pk === group.mePk) continue;
+      let sel = {};
+      try { sel = m.p ? await decodeP(m.p) : {}; } catch (e) { sel = {}; }
+      next[pk] = { name: m.name || L('Unbekannt', 'Unknown'), created_at: m.created_at, sel };
+    }
+    members = next;
+  }
+  // Wer aus der Gruppe (außer mir) hat diesen Talk gewählt?
+  function othersFor(e) {
+    return Object.entries(members).filter(([, m]) => m.sel[e.code])
+      .map(([pk, m]) => ({ pk, name: m.name, w: winOf(e, m.sel[e.code]) }))
+      .sort((a, b) => a.name.localeCompare(b.name, LANG));
+  }
+  function memberChips(e, size = 'sm') {
+    if (!group) return '';
+    const list = othersFor(e);
+    if (!list.length) return '';
+    const cls = size === 'lg' ? 'h-6 px-2 text-xs' : 'h-4 min-w-4 px-1 text-[10px]';
+    return `<span class="inline-flex flex-wrap gap-0.5">${list.map((o) => `<span class="${cls} inline-flex items-center justify-center rounded-full font-semibold leading-none text-white" style="background:${memberColor(o.pk)}" title="${esc(o.name)}: ${hm(o.w.from)}–${hm(o.w.to)}">${esc(size === 'lg' ? o.name : initials(o.name))}</span>`).join('')}</span>`;
+  }
+
+  // Name abfragen (Dialog mit Eingabefeld)
+  async function askName(title, text, initial) {
+    const c = await askChoice(title, `${esc(text)}
+      <input data-dlg-input maxlength="40" value="${esc(initial || '')}" placeholder="${L('z. B. Alex', 'e.g. Alex')}" class="${inputCls} mt-3" autocomplete="nickname">`,
+      [{ id: 'ok', label: L('Weiter', 'Continue'), primary: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
+    const name = (lastDialogValue || '').trim().slice(0, 40);
+    return c === 'ok' && name ? name : null;
+  }
+  // Eigener Schlüssel und Name – beim ersten Mal anlegen
+  async function ensureIdentity() {
+    if (group.meSk && group.name) return true;
+    const name = await askName(L('Wie heißt du?', 'What is your name?'), L('Die anderen sehen diesen Namen im Gesamtplan der Gruppe.', 'The others see this name in the group plan.'), group.name);
+    if (!name) return false;
+    if (!group.meSk) {
+      const G = await groupLib();
+      const me = await G.newKey();
+      group.meSk = me.skHex; group.mePk = me.pkHex;
+    }
+    group.name = name;
+    saveGroup();
+    return true;
+  }
+  async function joinGroup(skHex) {
+    if (group && group.skHex === skHex) return false;
+    if (group) {
+      const c = await askChoice(L('Gruppe wechseln?', 'Switch group?'), L('Der Link lädt dich in eine andere Gruppe ein. Deine bisherige Gruppe wird auf diesem Gerät vergessen – dein Plan dort bleibt auf den Relays.', 'The link invites you to another group. Your current group is forgotten on this device – your plan there stays on the relays.'),
+        [{ id: 'yes', label: L('Wechseln', 'Switch'), primary: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
+      if (!c) { save(); return false; }
+    }
+    group = { skHex, base: 0, syncedKey: null, members: {} };
+    members = {};
+    saveGroup(); save();
+    return true;
+  }
+  // Geräte-Link geöffnet: Dieses Gerät wird zu „mir“ in der Gruppe.
+  // Der Plan aus dem Link ist die Master-Version: Nach Bestätigung ersetzt er
+  // den Plan auf diesem Gerät vollständig (kein Zusammenführen mit Altem).
+  async function adoptDevice(dev) {
+    if (group && group.skHex === dev.g && group.meSk === dev.me) { save(); return false; }  // schon verbunden
+    let master = null;
+    try { master = dev.p ? await decodeP(dev.p) : null; } catch (e) { master = null; }
+    const here = Object.keys(store.sel).length;
+    const there = master ? Object.keys(master).length : null;
+    const ts = (k) => `${k} talk${k === 1 ? '' : 's'}`;
+    const before = group ? L(`Dieses Gerät ist bisher ${group.name ? `als „${esc(group.name)}“` : 'in einer Gruppe'} angemeldet. `, `This device is currently signed in ${group.name ? `as “${esc(group.name)}”` : 'to a group'}. `) : '';
+    const what = master
+      ? L(`Der Plan auf diesem Gerät${here ? ` (${here} Talk${here === 1 ? '' : 's'})` : ''} wird durch die Master-Version vom anderen Gerät (${there} Talk${there === 1 ? '' : 's'}) <b>ersetzt</b>.`,
+        `The plan on this device${here ? ` (${ts(here)})` : ''} is <b>replaced</b> by the master version from the other device (${ts(there)}).`)
+      : L('Der Plan auf diesem Gerät wird durch deinen geteilten Plan <b>ersetzt</b>.', 'The plan on this device is <b>replaced</b> by your shared plan.');
+    const c = await askChoice(L('Dieses Gerät verbinden?', 'Connect this device?'),
+      L(`${before}Du bist hier dann <b>${esc(dev.name || 'du')}</b> und bearbeitest denselben Plan wie auf deinem anderen Gerät. ${what}`, `${before}Here you will then be <b>${esc(dev.name || 'you')}</b> and edit the same plan as on your other device. ${what}`),
+      [{ id: 'yes', label: L('Ersetzen und verbinden', 'Replace and connect'), primary: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
+    if (!c) { save(); toast(L('Nicht verbunden – dein Plan hier bleibt unverändert', 'Not connected – your plan here stays unchanged')); return false; }
+    if (master) { store.sel = master; withDur(); }
+    // Ausgangsstand = Master aus dem Link. Nur was danach in der Gruppe
+    // gespeichert wurde (neuer als t), überschreibt ihn beim ersten Abgleich.
+    group = { skHex: dev.g, meSk: dev.me, mePk: null, name: dev.name || '', base: master ? dev.t : 0, baseP: master ? encodeSel(store.sel) : null, syncedKey: selKey(store.sel), members: {} };
+    members = {};
+    saveGroup(); save();
+    return true;
+  }
+  async function afterDevice() {
+    const G = await groupLib();
+    group.mePk = await G.keyFromSecret(group.meSk);
+    saveGroup();
+    await groupLoad(true);
+    const own = group.members && group.members[group.mePk];
+    if (own && own.name && !group.name) { group.name = own.name; saveGroup(); }
+    if (!group.name && !(await ensureIdentity())) return;
+    render();
+    toast(L(`Verbunden: Du bist hier „${group.name}“ – dein Plan wird zwischen deinen Geräten abgeglichen`, `Connected: you are “${group.name}” here – your plan syncs between your devices`));
+  }
+
+  // Nach dem Beitritt: Name festlegen, eigenen Plan zeigen, Gruppe laden
+  async function afterJoin() {
+    if (!(await ensureIdentity())) { toast(L('Ohne Namen kannst du die Pläne sehen, aber deinen nicht teilen', 'Without a name you can see the plans but not share yours'), 'warn'); await groupLoad(true); return; }
+    toast(L(`Willkommen in der Gruppe, ${group.name}!`, `Welcome to the group, ${group.name}!`));
+    await groupSave();
+  }
+
+  // Alle Pläne holen. Mein eigenes Event nur übernehmen, wenn es neuer ist
+  // (z. B. nach Speichern in einem anderen Tab) – nie fremde Pläne in meinen.
+  async function groupLoad(auto) {
+    let tookOwn = false;
+    const G = await groupLib();
+    const res = await G.fetchAll(group.skHex);
+    const cache = {};
+    res.members.forEach((m) => { cache[m.pubkey] = { name: m.data.name, p: m.data.p, created_at: m.created_at }; });
+    group.members = cache;
+    group.lastLoad = { answered: res.answered, total: res.total, at: Date.now(), count: res.members.length };
+    saveGroup();
+    await setMembers(cache);
+    const own = res.members.find((m) => m.pubkey === group.mePk);
+    // Eigenen Plan übernehmen, wenn er neuer ist – oder wenn hier gar nichts
+    // gewählt ist (z. B. Browserdaten weg), dann als Wiederherstellung.
+    const restore = own && own.data.p && !Object.keys(store.sel).length;
+    if (own && (own.created_at > (group.base || 0) || restore)) {
+      const remoteSel = own.data.p ? await decodeP(own.data.p) : {};
+      if (selKey(remoteSel) !== selKey(store.sel)) {
+        // Nur jede Person ändert ihren eigenen Plan, Konflikte mit anderen gibt
+        // es nicht. Bei sich selbst (zweites Gerät): Ungespeicherte Änderungen
+        // hier behalten – beim automatischen Speichern werden beide Stände
+        // zusammengeführt (merge3), es geht nichts verloren.
+        if (groupDirty() && Object.keys(store.sel).length && !restore) return;
+        store.sel = remoteSel; withDur(); group.syncedKey = selKey(store.sel); save();
+        tookOwn = true;
+      } else group.syncedKey = selKey(store.sel);
+      group.base = own.created_at;
+      group.baseP = own.data.p || '';
+      saveGroup();
+    }
+    const others = Object.keys(members).length;
+    if (!auto) toast(L(`Gruppe aktualisiert: ${others} weitere Person${others === 1 ? '' : 'en'}`, `Group updated: ${others} other ${others === 1 ? 'person' : 'people'}`));
+    return tookOwn;
+  }
+  // Hintergrund-Abgleich: leise, ohne Ladeanzeige. Neu gezeichnet wird nur,
+  // wenn sich bei jemandem etwas geändert hat.
+  const SYNC_MS = 60 * 1000;
+  let syncing = false;
+  async function groupSync() {
+    if (!group || syncing || groupUi.busy || groupUi.saving || !navigator.onLine || document.visibilityState !== 'visible') return;
+    if ($('#dialog-root').innerHTML) return;
+    syncing = true;
+    const before = JSON.parse(JSON.stringify(group.members || {}));
+    try {
+      if (groupDirty() && group.name) await autoSave(true);
+      const mine = await groupLoad(true);   // nur true, wenn mein Plan von woanders kam
+      if (!groupDirty()) groupUi.error = '';
+      const changes = [];
+      for (const [pk, m] of Object.entries(group.members || {})) {
+        if (pk === group.mePk) continue;
+        const old = before[pk];
+        if (!old) changes.push(L(`${m.name} ist der Gruppe beigetreten`, `${m.name} joined the group`));
+        else if (m.created_at > old.created_at) changes.push(L(`${m.name} hat den Plan aktualisiert`, `${m.name} updated their plan`));
+      }
+      const gone = Object.keys(before).some((pk) => !(group.members || {})[pk]);
+      if (changes.length || gone || mine) {
+        rerender();
+        if (changes.length) toast(changes.length > 2 ? L(`${changes.length} Pläne in der Gruppe aktualisiert`, `${changes.length} plans in the group updated`) : changes.join(' · '));
+        if (mine) toast(L('Dein Plan wurde auf deinem anderen Gerät geändert – übernommen', 'Your plan was changed on your other device – applied'));
+      } else renderSidebar();
+    } catch (e) {
+      groupUi.error = (e && e.message) || String(e);  // leise: nur Status-Punkt
+      renderSidebar();
+    } finally { syncing = false; }
+  }
+  function syncSoon(minAgeMs) {
+    const last = (group && group.lastLoad && group.lastLoad.at) || 0;
+    if (Date.now() - last >= (minAgeMs || 0)) groupSync();
+  }
+
+  // Eigenen Plan veröffentlichen. Andere Pläne bleiben unberührt.
+  // Kein Konflikt möglich: Das Event gehört nur mir. Die eigene ältere Fassung
+  // wird lediglich für einen eindeutig neueren Zeitstempel gelesen.
+  async function groupSave() {
+    if (!(await ensureIdentity())) return;
+    const G = await groupLib();
+    const remote = await G.fetchAll(group.skHex);
+    const own = remote.members.find((m) => m.pubkey === group.mePk);
+    // Auf einem anderen Gerät wurde inzwischen gespeichert: beide Änderungen
+    // zusammenführen statt überschreiben.
+    let merged = false;
+    // (Ohne bekannten Ausgangsstand – ältere Fassung – gewinnt einfach dieser Stand.)
+    if (own && own.created_at > (group.base || 0) && group.baseP != null) {
+      const remoteSel = own.data.p ? await decodeP(own.data.p) : {};
+      const baseSel = group.baseP ? await decodeP(group.baseP) : {};
+      const next = merge3(baseSel, store.sel, remoteSel);
+      if (selKey(next) !== selKey(store.sel)) { store.sel = next; withDur(); merged = true; }
+    }
+    const key = selKey(store.sel);
+    const p = encodeSel(store.sel);
+    const res = await G.publish(group.skHex, group.meSk, { v: 2, name: group.name, p, savedAt: new Date().toISOString() },
+      Math.max(group.base || 0, own ? own.created_at : 0));
+    if (!res.ok) throw new Error(L('Kein Relay hat das Speichern bestätigt', 'No relay confirmed the save'));
+    group.base = res.created_at;
+    group.baseP = p;
+    group.syncedKey = key;
+    group.lastSave = { ok: res.ok, total: res.total, created_at: res.created_at, errors: res.errors };
+    // Mitglieder gleich mit aktualisieren
+    const cache = {};
+    remote.members.forEach((m) => { cache[m.pubkey] = { name: m.data.name, p: m.data.p, created_at: m.created_at }; });
+    cache[group.mePk] = { name: group.name, p, created_at: res.created_at };
+    group.members = cache;
+    group.lastLoad = { answered: remote.answered, total: remote.total, at: Date.now(), count: Object.keys(cache).length };
+    saveGroup();
+    await setMembers(cache);
+    groupUi.error = '';
+    groupUi.savedAt = Date.now();
+    if (merged) { save(); rerender(); toast(L('Änderungen von deinem anderen Gerät übernommen', 'Changes from your other device applied')); }
+  }
+  // Drei-Wege-Abgleich pro Talk: Ausgangsstand, meine Änderungen, Stand vom
+  // anderen Gerät. Was ich hier geändert habe, gewinnt; alles andere kommt vom
+  // anderen Gerät.
+  function merge3(base, mine, theirs) {
+    const out = Object.assign({}, theirs);
+    const codes = new Set([...Object.keys(base), ...Object.keys(mine)]);
+    // nur was der Mensch einstellt (Komme/Gehe/Notiz), nicht abgeleitete Felder wie dur
+    const norm = (x) => x ? [x.a ?? null, x.l ?? null, x.note || ''] : null;
+    const same = (a, b) => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+    for (const c of codes) {
+      const inBase = c in base, inMine = c in mine;
+      if (inMine && (!inBase || !same(base[c], mine[c]))) out[c] = mine[c];      // hier hinzugefügt/geändert
+      else if (inBase && !inMine) delete out[c];                                // hier entfernt
+    }
+    return out;
+  }
+
+  // ---- Automatisch teilen: kurz nach jeder Änderung, ohne Klick ----------
+  let autoTimer = null;
+  function scheduleAutoSave() {
+    if (typeof group === 'undefined' || !group || !group.name || !group.meSk) return;
+    clearTimeout(autoTimer);
+    if (!groupDirty()) { paintSaveState(); return; }
+    paintSaveState();
+    autoTimer = setTimeout(() => autoSave(), 2500);
+  }
+  async function autoSave(fromSync) {
+    if (!group || !group.name || !groupDirty() || groupUi.saving) return;
+    if (!navigator.onLine) { paintSaveState(); return; }       // später, beim Online-Ereignis
+    if (!fromSync && (syncing || groupUi.busy)) { autoTimer = setTimeout(() => autoSave(), 1500); return; }
+    groupUi.saving = true; paintSaveState();
+    try { await groupSave(); }
+    catch (e) { groupUi.error = (e && e.message) || String(e); }   // leise; nächster Versuch im Minuten-Takt
+    finally {
+      groupUi.saving = false; paintSaveState();
+      if (route.view === 'gruppe' || route.view === 'mein') rerender();
+    }
+    if (!groupUi.error && groupDirty()) scheduleAutoSave();       // inzwischen weiter geändert
+  }
+  // Dezente Anzeige des Teilen-Status (statt Meldung)
+  function saveBadge() {
+    if (!group || !group.name) return '';
+    const muted = 'text-slate-400 dark:text-slate-500';
+    if (groupUi.saving) return `<span class="${muted}">${icon('refresh', 'size-3 inline animate-spin')} ${L('teilt …', 'sharing …')}</span>`;
+    if (groupDirty()) {
+      return groupUi.error || !navigator.onLine
+        ? `<span class="text-amber-600 dark:text-amber-400" title="${esc(groupUi.error || 'offline')}">${L('nicht geteilt · neuer Versuch folgt', 'not shared · will retry')}</span>`
+        : `<span class="${muted}">${L('teilt gleich …', 'sharing soon …')}</span>`;
+    }
+    const at = groupUi.savedAt || (group.base ? group.base * 1000 : 0);
+    return at ? `<span class="${muted}">${icon('check', 'size-3 inline')} ${L('geteilt', 'shared')} ${fTime.format(at)}</span>` : '';
+  }
+  function paintSaveState() {
+    if (typeof group === 'undefined' || !data) return;
+    document.querySelectorAll('[data-save-badge]').forEach((el) => { el.innerHTML = saveBadge(); });
+    document.querySelectorAll('[data-group-dot]').forEach((dot) => { dot.outerHTML = groupDot(); });
+  }
+  async function groupCreate() {
+    const name = await askName(L('Gruppe erstellen', 'Create group'), L('Wie heißt du? Die anderen sehen diesen Namen im Gesamtplan.', 'What is your name? The others see this name in the group plan.'), '');
+    if (!name) return;
+    const G = await groupLib();
+    const g = await G.newKey();
+    const me = await G.newKey();
+    group = { skHex: g.skHex, meSk: me.skHex, mePk: me.pkHex, name, base: 0, syncedKey: null, members: {} };
+    members = {};
+    saveGroup(); save();
+    try { await groupSave(); } catch (e) { toast(L('Gruppe erstellt, Speichern klappte noch nicht: ', 'Group created, saving did not work yet: ') + e.message, 'warn'); }
+    await showInvite(true);
+  }
+  async function renameMe() {
+    const name = await askName(L('Name ändern', 'Change name'), L('So sehen dich die anderen im Gesamtplan.', 'This is how the others see you in the group plan.'), group.name);
+    if (!name || name === group.name) return;
+    group.name = name; saveGroup();
+    await runGroup('save', groupSave);
+  }
+  async function showInvite(fresh) {
+    const url = inviteUrl();
+    const c = await askChoice(fresh ? L('Gruppe erstellt', 'Group created') : L('Zur Gruppe einladen', 'Invite to the group'),
+      `${L('Schicke diesen Link an deine Gruppe. Wer ihn öffnet, gibt sich einen Namen und teilt dann seinen eigenen Plan. Jede Person kann nur ihren eigenen Plan ändern – aber alle mit dem Link können alle Pläne lesen.', 'Send this link to your group. Whoever opens it picks a name and then shares their own plan. Each person can only change their own plan – but everyone with the link can read all plans.')}
+       <input readonly value="${esc(url)}" class="${inputCls} mt-3 font-mono text-xs" onclick="this.select()">`,
+      [{ id: 'copy', label: L('Link kopieren', 'Copy link'), primary: true }, { id: null, label: L('Fertig', 'Done') }]);
+    if (c !== 'copy') return;
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+      try { await navigator.share({ title: L('Einladung: Fahrplan-Gruppe', 'Invite: schedule group'), url }); return; } catch (e) { /* abgebrochen */ }
+    }
+    try { await navigator.clipboard.writeText(url); toast(L('Einladungslink kopiert', 'Invite link copied')); } catch (e) { toast(L('Kopieren nicht möglich – bitte markieren und kopieren', 'Copying not possible – please select and copy'), 'warn'); }
+  }
+  // Auf das eigene Smartphone mitnehmen: QR-Code + Link mit eigener Identität
+  async function qrSvg(text) {
+    try {
+      const mod = await import('https://esm.sh/qrcode-generator@1.4.4');
+      const qrcode = mod.default || mod;
+      const qr = qrcode(0, 'L'); qr.addData(text); qr.make();
+      return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+    } catch (e) { return ''; }   // offline: dann eben nur der Link
+  }
+  async function showDevice() {
+    if (!(await ensureIdentity())) return;
+    const url = deviceUrl();
+    const svg = await qrSvg(url);
+    const c = await askChoice(L('Auf dein Smartphone mitnehmen', 'Take it to your phone'),
+      `<p class="rounded-lg bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">${icon('alert', 'size-3.5 inline')} ${L('Nur an dich selbst schicken – wer diesen Link hat, kann deinen Plan ändern. Für andere gibt es „Einladen“.', 'Only send this to yourself – anyone with this link can change your plan. For others there is “Invite”.')}</p>
+       ${svg ? `<div class="mx-auto my-2 w-40 rounded-lg bg-white p-2 sm:w-52 [&_svg]:h-auto [&_svg]:w-full">${svg}</div><p class="text-center text-xs text-slate-500">${L('Mit der Handy-Kamera scannen', 'Scan with your phone camera')}</p>` : ''}
+       <p class="mt-2">${L(`Öffne diesen Link auf deinem anderen Gerät. Dort bist du dann ebenfalls <b>${esc(group.name)}</b> und bearbeitest denselben Plan. Dein jetziger Plan ist die <b>Master-Version</b>: Nach einer Bestätigung ersetzt er den Plan auf dem anderen Gerät. Danach werden Änderungen automatisch abgeglichen.`, `Open this link on your other device. There you are also <b>${esc(group.name)}</b> and edit the same plan. Your current plan is the <b>master version</b>: after you confirm, it replaces the plan on the other device. After that, changes sync automatically.`)}</p>
+       <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">${L('Home-Bildschirm-App auf diesem iPhone? Sie hat einen eigenen Speicher: Link kopieren und in der App unter <b>Link einfügen</b> einsetzen.', 'Home screen app on this iPhone? It has its own storage: copy the link and paste it in the app under <b>Paste link</b>.')}</p>
+       <input readonly value="${esc(url)}" class="${inputCls} mt-3 font-mono text-xs" onclick="this.select()">`,
+      [{ id: 'copy', label: navigator.share && matchMedia('(pointer: coarse)').matches ? L('Link senden', 'Send link') : L('Link kopieren', 'Copy link'), primary: true }, { id: null, label: L('Fertig', 'Done') }]);
+    if (c !== 'copy') return;
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+      try { await navigator.share({ title: L(`Mein Fahrplan (${group.name})`, `My schedule (${group.name})`), url }); return; } catch (e) { /* abgebrochen */ }
+    }
+    try { await navigator.clipboard.writeText(url); toast(L('Geräte-Link kopiert – nur für dich', 'Device link copied – just for you')); } catch (e) { toast(L('Kopieren nicht möglich – bitte markieren und kopieren', 'Copying not possible – please select and copy'), 'warn'); }
+  }
+  async function leaveGroup() {
+    const c = await askChoice(L('Gruppe verlassen?', 'Leave group?'), L('Gruppenschlüssel und dein Gruppen-Name werden auf diesem Gerät gelöscht. Deine Auswahl bleibt hier, dein zuletzt gespeicherter Plan bleibt für die anderen sichtbar.', 'The group key and your group name are deleted on this device. Your selection stays here; your last saved plan stays visible to the others.'),
+      [{ id: 'yes', label: L('Verlassen', 'Leave'), danger: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
+    if (!c) return;
+    group = null; members = {}; saveGroup(); save();
+    if (route.view === 'gruppe') go({ view: 'mein' }); else render();
+    toast(L('Gruppe verlassen', 'Left the group'));
+  }
+  function groupStatus() {
+    if (!group) return '';
+    const parts = [];
+    if (group.name) parts.push(L(`Du bist ${group.name}`, `You are ${group.name}`));
+    parts.push(group.base ? L(`dein Plan vom ${fStampSec.format(group.base * 1000)}`, `your plan from ${fStampSec.format(group.base * 1000)}`) : L('dein Plan noch nicht gespeichert', 'your plan not saved yet'));
+    if (group.lastSave && group.lastSave.created_at === group.base) parts.push(L(`auf ${group.lastSave.ok}/${group.lastSave.total} Relays`, `on ${group.lastSave.ok}/${group.lastSave.total} relays`));
+    else if (group.lastLoad) parts.push(L(`${group.lastLoad.answered}/${group.lastLoad.total} Relays erreicht`, `${group.lastLoad.answered}/${group.lastLoad.total} relays reached`));
+    if (group.lastLoad && group.lastLoad.at) parts.push(L(`abgeglichen ${fTime.format(group.lastLoad.at)}`, `synced ${fTime.format(group.lastLoad.at)}`));
+    return parts.join(' · ');
+  }
+  function groupButtons(compact) {
+    const b = groupUi.busy;
+    const cls = compact ? sideItem : `${btnSoft} py-1.5`;
+    if (!group) {
+      return `<button type="button" data-action="group-create" ${b ? 'disabled' : ''} class="${compact ? cls : `${btnPrimary} py-1.5`}">${icon('users', 'size-4')}${b === 'create' ? L('Wird erstellt …', 'Creating …') : L('Gruppe erstellen', 'Create group')}</button>
+        <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${cls}">${icon('download', 'size-4')}${L('Gruppe beitreten', 'Join group')}</button>`;
+    }
+    if (compact) {
+      return `
+      ${groupDirty() || groupUi.error ? `<button type="button" data-action="group-save" ${b || groupUi.saving ? 'disabled' : ''} class="${cls}">${icon('upload', 'size-4')}${L('Jetzt teilen', 'Share now')}</button>` : ''}
+      <button type="button" data-action="group-invite" class="${cls}">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
+      <button type="button" data-action="group-device" class="${cls}">${icon('phone', 'size-4')}${L('Aufs Handy', 'To phone')}</button>
+      <details data-side-gadv class="group/ga" ${sideGAdvOpen ? 'open' : ''}>
+        <summary class="${cls} cursor-pointer list-none [&::-webkit-details-marker]:hidden">${icon('gear', 'size-4')}<span class="flex-1">${L('Erweitert', 'Advanced')}</span><span class="text-slate-400 transition-transform group-open/ga:rotate-180">${icon('chevron', 'size-4')}</span></summary>
+        <div class="ml-[1.4rem] mt-0.5 space-y-0.5 border-l border-slate-200 pl-2 dark:border-ink-800">
+          <button type="button" data-action="group-load" ${b ? 'disabled' : ''} class="${cls}">${icon('refresh', 'size-4')}${b === 'load' ? L('Lädt …', 'Loading …') : L('Aktualisieren', 'Refresh')}</button>
+          <button type="button" data-action="group-rename" class="${cls}">${icon('edit', 'size-4')}${L('Eigenen Namen ändern', 'Change your name')}</button>
+          <button type="button" data-action="group-leave" class="${cls}">${icon('door', 'size-4')}${L('Gruppe verlassen', 'Leave group')}</button>
+        </div>
+      </details>`;
+    }
+    return `
+      <button type="button" data-action="group-load" ${b ? 'disabled' : ''} class="${cls}">${icon('refresh', 'size-4')}${b === 'load' ? L('Lädt …', 'Loading …') : L('Aktualisieren', 'Refresh')}</button>
+      ${groupDirty() || groupUi.error ? `<button type="button" data-action="group-save" ${b || groupUi.saving ? 'disabled' : ''} class="${compact ? cls : `${btnGhost} py-1.5`}">${icon('upload', 'size-4')}${L('Jetzt teilen', 'Share now')}</button>` : ''}
+      <button type="button" data-action="group-invite" class="${cls}">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
+      <button type="button" data-action="group-device" class="${cls}">${icon('phone', 'size-4')}${L('Aufs Handy', 'To phone')}</button>
+      <button type="button" data-action="group-rename" class="${compact ? cls : `${btnGhost} py-1.5`}">${icon('edit', 'size-4')}${compact ? L('Name ändern', 'Change name') : L('Name', 'Name')}</button>
+      <button type="button" data-action="group-leave" class="${compact ? cls : `${btnGhost} py-1.5`} text-slate-500">${icon('door', 'size-4')}${L('Verlassen', 'Leave')}</button>`;
+  }
+  // Zustand der Gruppe: 0 Relays (oder offline, Speichern fehlgeschlagen) = Fehler,
+  // 1 Relay = Warnung, sonst online
+  function groupHealth() {
+    if (!group) return null;
+    const err = (why) => ({ level: 'error', label: L('Fehler', 'Error'), why });
+    if (!navigator.onLine) return err(L('Offline – kein Abgleich', 'Offline – no sync'));
+    if (groupUi.error && groupDirty()) return err(groupUi.error);
+    const n = group.lastLoad ? group.lastLoad.answered : null;
+    if (n === 0) return err(L('Kein Relay erreichbar', 'No relay reachable'));
+    if (n === 1) return { level: 'warn', label: L('Warnung', 'Warning'), why: L('Nur 1 Relay erreicht', 'Only 1 relay reached') };
+    return { level: 'ok', label: 'Online', why: '' };
+  }
+  const HEALTH_DOT = { ok: 'bg-emerald-500', warn: 'bg-amber-500', error: 'bg-red-500' };
+  const HEALTH_TEXT = { ok: 'text-emerald-600 dark:text-emerald-400', warn: 'text-amber-600 dark:text-amber-400', error: 'text-red-600 dark:text-red-400' };
+  function groupDot() {
+    const h = groupHealth();
+    if (!h) return '';
+    return `<span data-group-dot class="inline-block size-2 shrink-0 rounded-full ${HEALTH_DOT[h.level]}" title="${esc(h.why || h.label)}"></span>`;
+  }
+  // Gruppen-Karte. compact: in „Mein Fahrplan“ als schmale, aufklappbare Zeile
+  let groupCardOpen = false;
+  function renderGroupCard(compact = false) {
+    const errs = group && group.lastSave && group.lastSave.created_at === group.base && group.lastSave.errors && group.lastSave.errors.length ? group.lastSave.errors : [];
+    const n = Object.keys(members).length;
+    const details = group ? `
+              <div class="text-slate-600 dark:text-slate-400">${esc(groupStatus())}</div>
+              ${errs.length ? `<div class="mt-1 text-xs text-amber-600 dark:text-amber-400" title="${esc(errs.join('\n'))}">${errs.length} Relay${errs.length > 1 ? 's' : ''} ${L('nicht erreicht', 'not reached')}</div>` : ''}`
+      : `<div class="text-slate-600 dark:text-slate-400">${L('Jede Person gibt sich einen Namen und teilt ihren eigenen Plan, verschlüsselt über Nostr. Im Gesamtplan seht ihr, wer wann wo ist.', 'Each person picks a name and shares their own plan, encrypted via Nostr. The group plan shows who is where and when.')}</div>`;
+    const buttons = `<div class="no-print mt-2 flex flex-wrap gap-1.5">${groupButtons(false)}</div>`;
+    const badge = `<span class="grid size-7 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300">${icon('users', 'size-4')}</span>`;
+
+    if (compact) {
+      const head = group
+        ? `<span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+             <span class="inline-flex items-center gap-1.5 font-semibold">${groupDot()}${L('Gruppe', 'Group')}</span>
+             <span class="text-xs text-slate-500 dark:text-slate-400">${n + 1} ${n ? L('Personen', 'people') : L('Person', 'person')}</span>
+             <span data-save-badge class="text-xs">${saveBadge()}</span>
+           </span>
+           <a href="${hashFor({ view: 'gruppe', day: route.day })}" class="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-violet-600 hover:bg-violet-50 dark:text-violet-300 dark:hover:bg-violet-500/10">${L('Gesamtplan', 'Group plan')}</a>`
+        : `<span class="min-w-0 flex-1 font-semibold">${L('Mit einer Gruppe planen', 'Plan with a group')}</span>`;
+      return `
+      <details data-gcard class="no-print group/gc mt-4 rounded-xl border border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-900" ${groupCardOpen ? 'open' : ''}>
+        <summary class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 text-sm [&::-webkit-details-marker]:hidden">
+          ${badge}${head}
+          <span class="shrink-0 text-slate-400 transition-transform group-open/gc:rotate-180">${icon('chevron', 'size-4')}</span>
+        </summary>
+        <div class="border-t border-slate-100 px-3 pt-2 pb-3 text-sm dark:border-ink-800">${details}${buttons}</div>
+      </details>`;
+    }
+    return `
+      <div class="mt-4 rounded-xl border border-slate-200 bg-white p-3 dark:border-ink-800 dark:bg-ink-900">
+        <div class="flex items-start gap-3">
+          ${badge}
+          <div class="min-w-0 flex-1 text-sm">
+            ${group ? `
+              <div class="flex flex-wrap items-center gap-2 font-semibold">${groupDot()}${L('Gruppe', 'Group')}
+                <span class="text-xs font-normal text-slate-500">${n + 1} ${n ? L('Personen', 'people') : L('Person', 'person')}</span>
+                <span data-save-badge class="text-xs font-normal">${saveBadge()}</span></div>` : `<div class="font-semibold">${L('Mit einer Gruppe planen', 'Plan with a group')}</div>`}
+            ${details}${buttons}
+          </div>
+        </div>
+      </div>`;
+  }
+  // Auf-/Zugeklappt merken (die Karte wird bei jedem Sync neu gezeichnet)
+  document.addEventListener('toggle', (ev) => { if (ev.target.matches && ev.target.matches('details[data-gcard]')) groupCardOpen = ev.target.open; }, true);
+
+  // ---------------------------------------------------------------- Gesamtplan
+  const gpOpen = new Set();   // aufgeklappte Personen in „Wer ist wo“
+  const gpAll = new Set();    // … davon mit allen weiteren Talks statt nur zwei
+  function renderGroupView() {
+    if (!group) {
+      $('#view').innerHTML = `<div class="mx-auto max-w-3xl px-3 py-4 pb-24 sm:px-5 lg:py-6"><h1 class="text-2xl font-bold">${L('Gesamtplan', 'Group plan')}</h1>${renderGroupCard()}</div>`;
+      return;
+    }
+    const t = now();
+    // Personen: ich (mit lokaler, auch ungespeicherter Auswahl) + die anderen
+    const people = [{ pk: group.mePk || 'me', name: group.name || L('Du', 'You'), me: true, sel: store.sel, created_at: group.base }]
+      .concat(Object.entries(members).map(([pk, m]) => ({ pk, name: m.name, sel: m.sel, created_at: m.created_at }))
+        .sort((a, b) => a.name.localeCompare(b.name, LANG)));
+    // Personen-Filter (bleibt in diesem Browser gespeichert)
+    const hidden = new Set((store.settings.gpHidden || []).filter((pk) => people.some((p) => p.pk === pk)));
+    const shown = people.filter((p) => !hidden.has(p.pk));
+    const commonOnly = !!store.settings.gpCommon && shown.length > 1;
+    const evOf = (p) => Object.keys(p.sel).map((c) => data.byCode[c]).filter(Boolean)
+      .map((e) => ({ e, w: winOf(e, p.sel[e.code]) })).sort((a, b) => a.w.from - b.w.from);
+    const chip = (p, extra = '') => `<span class="inline-flex items-center gap-1 rounded-full py-0.5 pr-2 pl-0.5 text-xs font-semibold text-white" style="background:${memberColor(p.pk)}" ${extra}><span class="grid size-5 place-items-center rounded-full bg-white/25 text-[10px]">${esc(initials(p.name))}</span>${esc(p.me ? `${p.name} (${L('du', 'you')})` : p.name)}</span>`;
+
+    // Wer ist gerade wo / als Nächstes wo?
+    const where = shown.map((p) => {
+      const list = evOf(p);
+      const cur = list.find((x) => t >= x.w.from && t < x.w.to);
+      const next = list.find((x) => x.w.from > t);
+      // Kopf: Wann + Raum, darunter der Titel (einzeilig). Auf dem Handy steht die
+      // Statistik neben dem Namen, ab sm rechts in derselben Zeile.
+      const muted = 'text-slate-500 dark:text-slate-400';
+      const line = cur
+        ? `<span class="font-semibold text-red-600 dark:text-red-400">${L('jetzt', 'now')}</span> · <strong>${esc(cur.e.room)}</strong> <span class="${muted}">${L('bis', 'until')} ${hm(cur.w.to)}</span>
+           <span class="block truncate">${esc(cur.e.title)}</span>`
+        : next ? `<span class="font-semibold tabular-nums">${hm(next.w.from)}</span> <span class="${muted}">${esc(relLabel(next.w.from - t))}</span> · <strong>${esc(next.e.room)}</strong>
+           <span class="block truncate">${esc(next.e.title)}</span>`
+          : `<span class="${muted}">${L('keine weiteren Talks geplant', 'no more talks planned')}</span>`;
+      const stats = `${list.length} Talk${list.length === 1 ? '' : 's'}${!p.me && p.created_at ? ` · ${L('Stand', 'as of')} ${fStamp.format(p.created_at * 1000)}` : ''}`;
+      // Antippen klappt die weiteren Talks dieser Person auf
+      const open = gpOpen.has(p.pk);
+      const shownNow = cur || next;
+      const rest = list.filter((x) => x.w.to > t && x !== shownNow);
+      const MAX = gpAll.has(p.pk) ? Infinity : 2;   // erst nach Tipp auf „+ N weitere“ alles
+      const more = !rest.length
+        ? `<p class="px-2 py-1.5 text-sm ${muted}">${L('Danach nichts mehr geplant.', 'Nothing else planned after that.')}</p>`
+        : rest.slice(0, MAX).map((x) => {
+          const wd = data.days.find((d) => d.index === x.e.day)?.weekday || '';
+          return `<button type="button" data-open="${esc(x.e.guid)}" class="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-ink-850">
+            <span class="w-1 self-stretch rounded-full" style="background:${x.e.color}"></span>
+            <span class="w-[6.75rem] shrink-0 whitespace-nowrap text-xs tabular-nums ${muted}">${esc(wd)} <span class="font-semibold text-slate-700 dark:text-slate-200">${hm(x.w.from)}–${hm(x.w.to)}</span></span>
+            <span class="min-w-0 flex-1"><span class="block truncate font-medium">${esc(x.e.title)}</span><span class="block truncate text-xs ${muted}">${esc(x.e.room)}</span></span>
+          </button>`;
+        }).join('') + (rest.length > 2
+          ? `<button type="button" data-action="gp-more" data-pk="${esc(p.pk)}" class="px-2 pt-1 text-xs font-medium text-violet-600 underline underline-offset-2 dark:text-violet-300">${gpAll.has(p.pk) ? L('Weniger anzeigen', 'Show less') : L(`+ ${rest.length - 2} weitere`, `+ ${rest.length - 2} more`)}</button>`
+          : '');
+      return `<li class="py-1">
+        <button type="button" data-action="gp-where" data-pk="${esc(p.pk)}" aria-expanded="${open}" title="${open ? L('Zuklappen', 'Collapse') : L('Weitere Talks zeigen', 'Show more talks')}"
+          class="grid w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-lg py-1.5 text-left sm:grid-cols-[auto_minmax(0,1fr)_auto]">
+          <span class="order-1">${chip(p)}</span>
+          <span class="order-2 inline-flex items-center justify-end gap-1 text-right text-xs ${muted} sm:order-3">${stats}<span class="transition-transform ${open ? 'rotate-180' : ''}">${icon('chevron', 'size-4')}</span></span>
+          <span class="order-3 col-span-2 min-w-0 text-sm leading-snug sm:order-2 sm:col-span-1">${line}</span>
+        </button>
+        ${open ? `<div class="mb-1 mt-1 space-y-0.5 border-l-2 pl-2" style="border-color:${memberColor(p.pk)}">
+          <div class="px-2 text-[11px] font-semibold uppercase tracking-wider ${muted}">${L('Danach', 'After that')}</div>${more}</div>` : ''}
+      </li>`;
+    }).join('');
+
+    // Alle Talks, die irgendwer gewählt hat, mit den Personen und ihren Zeiten
+    const codes = new Set(shown.flatMap((p) => Object.keys(p.sel)));
+    const all = [...codes].map((c) => data.byCode[c]).filter(Boolean)
+      .filter((e) => !commonOnly || shown.every((p) => p.sel[e.code]))
+      .sort((a, b) => a.start - b.start);
+    const filterBar = `
+      <div class="no-print mt-4 flex flex-wrap items-center gap-1.5">
+        <span class="mr-1 text-xs font-medium text-slate-500 dark:text-slate-400">${icon('filter', 'size-3.5 inline')} ${L('Personen', 'People')}:</span>
+        ${people.map((p) => {
+          const on = !hidden.has(p.pk);
+          const n = evOf(p).length;
+          return `<button type="button" data-action="gp-person" data-pk="${esc(p.pk)}" aria-pressed="${on}" title="${on ? L('Ausblenden', 'Hide') : L('Einblenden', 'Show')}"
+            class="inline-flex items-center gap-1 rounded-full border py-0.5 pr-2 pl-0.5 text-xs font-semibold transition-colors ${on ? 'border-transparent text-white' : 'border-dashed border-slate-300 bg-transparent text-slate-400 line-through dark:border-ink-700 dark:text-slate-500'}"
+            style="${on ? `background:${memberColor(p.pk)}` : ''}">
+            <span class="grid size-5 place-items-center rounded-full text-[10px] ${on ? 'bg-white/25' : 'bg-slate-200 dark:bg-ink-800'}">${esc(initials(p.name))}</span>${esc(p.me ? `${p.name} (${L('du', 'you')})` : p.name)}<span class="opacity-75">· ${n}</span></button>`;
+        }).join('')}
+        ${hidden.size ? `<button type="button" data-action="gp-all" class="rounded-full px-2 py-0.5 text-xs font-medium text-violet-600 underline underline-offset-2 dark:text-violet-300">${L('Alle zeigen', 'Show all')}</button>` : ''}
+        ${people.length > 1 ? `<label class="ml-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-1 text-xs font-medium dark:border-ink-700 ${shown.length < 2 ? 'opacity-50' : ''}">
+          <input type="checkbox" data-action="gp-common" ${store.settings.gpCommon ? 'checked' : ''} ${shown.length < 2 ? 'disabled' : ''} class="size-3.5 accent-violet-500"> ${L('Nur gemeinsame Talks', 'Shared talks only')}</label>` : ''}
+      </div>`;
+    const days = data.days.map((d) => {
+      const items = all.filter((e) => e.day === d.index);
+      if (!items.length) return '';
+      return `
+        <section class="mt-6">
+          <h2 class="mb-2 text-lg font-bold">${esc(d.label)} <span class="text-sm font-normal text-slate-500 dark:text-slate-400">· ${L('Tag', 'Day')} ${d.index}</span></h2>
+          <div class="space-y-1.5">${items.map((e) => {
+            const who = shown.filter((p) => p.sel[e.code]);
+            const everyone = people.length > 1 && people.every((p) => p.sel[e.code]);
+            const past = e.end < t;
+            return `
+            <div role="button" tabindex="0" data-open="${esc(e.guid)}" class="flex cursor-pointer items-stretch gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-xs hover:shadow-md dark:border-ink-800 dark:bg-ink-900 ${past ? 'opacity-55' : ''}">
+              <div class="w-12 shrink-0 text-sm tabular-nums leading-tight"><div class="font-bold">${hm(e.start)}</div><div class="text-xs text-slate-500">${durLabel(e.dur)}</div></div>
+              <div class="w-1 shrink-0 rounded-full" style="background:${e.color}"></div>
+              <div class="min-w-0 flex-1">
+                <div class="inline-flex items-center gap-1 text-sm font-semibold text-slate-700 dark:text-slate-200">${icon('pin', 'size-3.5')}${roomLabel(e.room)}</div>
+                <h3 class="font-semibold leading-snug text-pretty">${esc(e.title)}</h3>
+                <div class="mt-1.5 flex flex-wrap gap-1.5">${who.map((p) => {
+                  const w = winOf(e, p.sel[e.code]);
+                  return `<span class="inline-flex items-center gap-1">${chip(p, `title="${esc(p.name)}: ${hm(w.from)}–${hm(w.to)}"`)}${w.partial ? `<span class="text-[11px] text-slate-500 tabular-nums">${hm(w.from)}–${hm(w.to)}</span>` : ''}</span>`;
+                }).join('')}${everyone ? '<span class="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">' + L('alle', 'all') + '</span>' : ''}</div>
+              </div>
+              ${toggleButton(e)}
+            </div>`;
+          }).join('')}</div>
+        </section>`;
+    }).join('');
+
+    $('#view').innerHTML = `
+      <div class="mx-auto max-w-3xl px-3 py-4 pb-24 sm:px-5 lg:py-6 lg:pb-10">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="mr-auto text-2xl font-bold">${L('Gesamtplan', 'Group plan')}</h1>
+          <button type="button" data-action="group-load" ${groupUi.busy ? 'disabled' : ''} class="${btnSoft} py-1.5">${icon('refresh', 'size-4')}${groupUi.busy === 'load' ? L('Lädt …', 'Loading …') : L('Aktualisieren', 'Refresh')}</button>
+          <button type="button" data-action="group-invite" class="${btnSoft} py-1.5">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
+        </div>
+        <div data-save-badge class="mt-1 text-xs">${saveBadge()}</div>
+        ${filterBar}
+        <div class="mt-2 rounded-xl border border-slate-200 bg-white px-3 dark:border-ink-800 dark:bg-ink-900">
+          <ul class="divide-y divide-slate-100 dark:divide-ink-850">${where || `<li class="py-3 text-sm text-slate-500">${L('Niemand ausgewählt – tippe oben auf einen Namen.', 'Nobody selected – tap a name above.')}</li>`}</ul>
+        </div>
+        ${people.length < 2 ? `<p class="mt-4 text-sm text-slate-500 dark:text-slate-400">${L('Noch niemand sonst in der Gruppe. Lade jemanden ein – sobald die Person ihren Plan speichert, erscheint sie hier.', 'Nobody else in the group yet. Invite someone – once they save their plan, they show up here.')}</p>` : ''}
+        ${days || `<p class="mt-6 text-center text-slate-500">${commonOnly ? L('Keine Talks, die alle Ausgewählten gemeinsam besuchen.', 'No talks that everyone selected attends together.') : shown.length ? L('Noch keine Talks geplant.', 'No talks planned yet.') : L('Niemand ausgewählt.', 'Nobody selected.')}</p>`}
+      </div>`;
+  }
+
+  // Kalenderdatei (.ics) – für Handy-Kalender, Outlook usw.
+  function doIcs() {
+    const list = myEvents();
+    if (!list.length) { toast(L('Wähle zuerst ein paar Talks aus', 'Select some talks first'), 'warn'); return; }
+    const icsDate = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    const txt = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+    const fold = (line) => {
+      const out = [];
+      let cur = '';
+      for (const ch of line) {
+        if (new TextEncoder().encode(cur + ch).length > 73) { out.push(cur); cur = ' ' + ch; } else cur += ch;
+      }
+      out.push(cur);
+      return out.join('\r\n');
+    };
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', `PRODID:-//Mein Fahrplan//40C3//${LANG.toUpperCase()}`, 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', L(`X-WR-CALNAME:Mein ${data.acronym.toUpperCase()}-Fahrplan`, `X-WR-CALNAME:My ${data.acronym.toUpperCase()} schedule`)];
+    const stamp = icsDate(Date.now());
+    list.forEach((e) => {
+      const w = win(e);
+      const r = data.roomByName[e.room];
+      const desc = [
+        e.persons.length ? L('Mit: ', 'With: ') + e.persons.map((p) => p.name).join(', ') : '',
+        w.partial ? L(`Talk läuft ${hm(e.start)}–${hm(e.end)}`, `Talk runs ${hm(e.start)}–${hm(e.end)}`) : '',
+        store.sel[e.code]?.note ? L('Notiz: ', 'Note: ') + store.sel[e.code].note : '',
+        e.abstract, e.url,
+      ].filter(Boolean).join('\n\n');
+      lines.push('BEGIN:VEVENT', `UID:${e.guid}@mein-fahrplan`, `DTSTAMP:${stamp}`,
+        `DTSTART:${icsDate(w.from)}`, `DTEND:${icsDate(w.to)}`,
+        `SUMMARY:${txt(e.title)}`, `LOCATION:${txt(e.room + (r && r.hall ? ' (' + r.hall + ')' : ''))}`,
+        `DESCRIPTION:${txt(desc)}`, e.url ? `URL:${e.url}` : '', e.track ? `CATEGORIES:${txt(e.track)}` : '',
+        'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT10M', `DESCRIPTION:${txt(e.title + ' in ' + e.room)}`, 'END:VALARM',
+        'END:VEVENT');
+    });
+    lines.push('END:VCALENDAR');
+    download(`mein-fahrplan-${data.acronym}.ics`, lines.filter(Boolean).map(fold).join('\r\n') + '\r\n', 'text/calendar');
+    toast(L('Kalenderdatei erstellt (mit Erinnerung 10 min vorher)', 'Calendar file created (with a reminder 10 min before)'));
+  }
+
+  // ---------------------------------------------------------------- Dialoge & Toasts
+  let lastDialogValue = null;
+  function askChoice(title, html, buttons) {
+    return new Promise((resolve) => {
+      const root = $('#dialog-root');
+      // Mit Eingabefeld oben andocken, sonst verdeckt die Handy-Tastatur den Dialog
+      const hasInput = /data-dlg-input/.test(html);
+      root.innerHTML = `
+        <div class="dlg-wrap below-top fixed inset-0 z-[90] flex justify-center p-3 sm:items-center sm:p-4 ${hasInput ? 'items-start' : 'items-end'}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+          <div class="absolute inset-0 bg-slate-900/50" data-dlg="__cancel"></div>
+          <div class="dlg-box relative flex w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-ink-900">
+            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-5 pb-1">
+              <h2 class="text-lg font-semibold leading-snug">${esc(title)}</h2>
+              <div class="mt-2 break-words text-sm text-slate-600 dark:text-slate-400">${html}</div>
+            </div>
+            <div class="flex shrink-0 flex-col gap-2 px-5 pt-4 pb-5 sm:flex-row sm:flex-wrap sm:justify-end">
+              ${buttons.map((b, i) => `<button type="button" data-dlg="${i}" class="${b.primary ? btnPrimary : b.danger ? `${btn} bg-red-600 text-white hover:bg-red-700` : btnSoft} w-full justify-center py-2.5 sm:w-auto sm:py-2">${esc(b.label)}</button>`).join('')}
+            </div>
+          </div>
+        </div>`;
+      const onClick = (ev) => {
+        const t = ev.target.closest('[data-dlg]');
+        if (!t) return;
+        lastDialogValue = root.querySelector('[data-dlg-input]')?.value ?? null;
+        root.removeEventListener('click', onClick);
+        root.innerHTML = '';
+        resolve(t.dataset.dlg === '__cancel' ? null : buttons[+t.dataset.dlg].id);
+      };
+      root.addEventListener('click', onClick);
+      const input = root.querySelector('[data-dlg-input]');
+      if (input) {
+        input.focus({ preventScroll: true }); input.select();
+        input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); root.querySelector('[data-dlg="0"]')?.click(); } });
+      } else root.querySelector('[data-dlg="0"]')?.focus();
+    });
+  }
+  function toast(msg, kind = 'ok') {
+    const root = $('#toast-root');
+    const el = document.createElement('div');
+    const color = kind === 'error' ? 'bg-red-600' : kind === 'warn' ? 'bg-amber-600' : 'bg-slate-900 dark:bg-slate-100 dark:text-slate-900';
+    el.className = `pointer-events-auto max-w-md rounded-xl px-4 py-2.5 text-sm font-medium text-white shadow-lg transition-all duration-300 ${color}`;
+    el.style.opacity = '0'; el.style.transform = 'translateY(8px)';
+    el.textContent = msg;
+    root.appendChild(el);
+    requestAnimationFrame(() => { el.style.opacity = '1'; el.style.transform = 'none'; });
+    setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 2800);
+    while (root.children.length > 3) root.firstChild.remove();
+  }
+
+  // ---------------------------------------------------------------- Rendern
+  // ---------------------------------------------------------------- Anleitung
+
+  // Englische Anleitung (gleiche Abschnitte wie die deutsche)
+  const HELP_EN = [
+    ['start', 'star', 'Picking talks', `
+      <p>In the <b>calendar</b> (all halls side by side) or the <b>list</b>, tap <b>＋</b> on a talk. An orange tick shows it is selected. Tap again to remove it.</p>
+      <ul>
+        <li>Switch the <b>day</b> at the top. Use the room buttons to hide halls.</li>
+        <li><b>“Highlight mine only”</b> greys out everything else.</li>
+        <li>In the list you can <b>search</b> by title, person or topic.</li>
+        <li>If two selected talks overlap, they are marked <b>“Overlap”</b>.</li>
+      </ul>`],
+    ['zeiten', 'clock', 'Arrive, leave, notes', `
+      <p>Tap a talk to open its details. There you can set <b>when you arrive and leave</b> if you only see part of it, and write a <b>note</b>.</p>
+      <p>These times also count for overlaps: if you leave early, the next talk may fit after all.</p>`],
+    ['mein', 'star', 'My schedule', `
+      <p><b>My schedule</b> shows only your talks, sorted by day, with room and times. At the top you see what is <b>on now</b> and what is <b>up next</b>.</p>`],
+    ['link', 'share', 'Stored in the link', `
+      <p>Your selection with times and notes lives <b>compressed in the page address</b>. There is no account and no server.</p>
+      <ul>
+        <li><b>Bookmark it</b> to always get your plan back.</li>
+        <li><b>Share link</b> (in the menu): whoever opens it sees exactly your schedule.</li>
+        <li>If you open someone else’s link, the page asks: <b>replace</b>, <b>merge</b> or <b>keep mine</b>.</li>
+        <li>If you open the page without a link, your last used plan comes back.</li>
+      </ul>`],
+    ['gruppe', 'users', 'Planning together (group)', `
+      <ol>
+        <li><b>Create group</b> (in the menu under “Group” or in “My schedule”) and enter your name.</li>
+        <li>Send the <b>invite link</b> to your people. Whoever opens it also picks a name. Or: copy the link and paste it under <b>Join group</b> – handy in the web app.</li>
+        <li>Done: everyone picks their talks as usual.</li>
+      </ol>
+      <ul>
+        <li>Your plan is <b>shared automatically</b> a few seconds after each change. A quiet “shared 11:42” shows at the top.</li>
+        <li>The others’ plans arrive <b>every minute on their own</b> while the page is open. When someone changes something, a short notice appears.</li>
+        <li>Each person can change <b>only their own plan</b>, so there are no conflicts.</li>
+        <li>The <b>group plan</b> shows who is where right now and who attends which talks. Tap people to <b>show or hide</b> them, and “Shared talks only” shows where you are together.</li>
+        <li>In the calendar and the list, the others’ <b>initials</b> appear right on the talk.</li>
+        <li>Plans travel <b>encrypted</b> via public Nostr relays. Anyone with the invite link can read all plans of the group, so only share it with people you trust.</li>
+      </ul>`],
+    ['handy', 'phone', 'Continue on your phone', `
+      <p>Planning on the laptop and want the same plan on your phone? In the menu under “Group”, tap <b>“To phone”</b> (or “For me – to my phone” under “Share link”) and scan the <b>QR code</b> with your phone.</p>
+      <ul>
+        <li>On the phone you are then <b>the same person</b> with the same name in the group, not a second one.</li>
+        <li>The plan from the sending device is the <b>master version</b>. When opened, the phone asks and, after you confirm, <b>replaces</b> the plan it had before. So there is only one state to start with.</li>
+        <li>Changes <b>sync automatically</b> between your devices. If you change things on both, the changes are merged per talk.</li>
+        <li>Send this link <b>only to yourself</b>: anyone who has it can change your plan. For others there is “Invite”.</li>
+      </ul>
+      <p>Without a group the normal link is enough: it contains your plan but does not sync.</p>`],
+    ['daten', 'download', 'Export, import, calendar', `
+      <ul>
+        <li><b>Export as JSON</b> saves your plan as a file, <b>Import from JSON</b> loads it again, replacing or merging.</li>
+        <li><b>To calendar (.ics)</b> puts your talks into your phone or computer calendar, with your arrive/leave times.</li>
+        <li><b>Reset device</b> (menu or gear icon) deletes everything <b>on this device</b>: selection, group, name, settings. Type “reset” to confirm. Your other devices and the group stay unchanged.</li>
+      </ul>`],
+    ['offline', 'monitor', 'Offline and as an app', `
+      <p>After the first visit the page also works <b>without internet</b>, with the last loaded schedule. When the network is back, it updates itself.</p>
+      <p>On a phone you can add it like an app via “Share → Add to Home Screen”.</p>
+      <ul>
+        <li><b>Without a group:</b> first open your plan in Safari and <i>then</i> add the page – your plan lives in the link and comes along.</li>
+        <li><b>With a group:</b> on the iPhone the app has its <b>own storage</b>, separate from Safari, and does not know your group at first. In Safari tap “Share link → For me – to my phone”, copy the link and paste it in the app under <b>“Paste link”</b>. After that you are the same person in the app.</li>
+        <li>The iPhone always opens links and QR codes in Safari, never directly in the app. That is why you go via “Paste link”.</li>
+        <li><b>Updates:</b> when there is a new version, the page shows “New version available” at the top. Tap <b>Reload</b> – your talks and your group are kept.</li>
+      </ul>`],
+    ['aussehen', 'moon', 'Appearance and language', `
+      <p>At the bottom of the menu: <b>System</b> (default, follows your device), <b>Light</b>, <b>Dark</b> or <b>Auto</b> (dark from 7 pm to 7 am).</p>
+      <p>Below it you switch the <b>language</b>: Auto (like your browser), Deutsch or English.</p>`],
+  ];
+  function renderHelp() {
+    const sections = EN ? HELP_EN : [
+      ['start', 'star', 'Talks auswählen', `
+        <p>Im <b>Kalender</b> (alle Säle nebeneinander) oder in der <b>Liste</b> tippst du bei einem Talk auf <b>＋</b>. Ein orangefarbener Haken zeigt: gewählt. Nochmal tippen entfernt ihn.</p>
+        <ul>
+          <li>Oben wechselst du den <b>Tag</b>. Mit den Raum-Knöpfen blendest du Säle aus.</li>
+          <li><b>„Nur meine hervorheben“</b> graut alles andere aus.</li>
+          <li>In der Liste kannst du nach Titel, Person oder Thema <b>suchen</b>.</li>
+          <li>Überschneiden sich zwei gewählte Talks, steht <b>„Überschneidung“</b> daran.</li>
+        </ul>`],
+      ['zeiten', 'clock', 'Kommen, gehen, Notizen', `
+        <p>Tippe auf einen Talk, um die Details zu öffnen. Dort kannst du eintragen, <b>wann du kommst und gehst</b>, falls du nur einen Teil siehst, und eine <b>Notiz</b> schreiben.</p>
+        <p>Die Zeiten zählen auch bei Überschneidungen: Gehst du früher, passt der nächste Talk vielleicht doch.</p>`],
+      ['mein', 'star', 'Mein Fahrplan', `
+        <p>Unter <b>Mein Fahrplan</b> stehen nur deine Talks, nach Tagen sortiert, mit Raum und Zeiten. Oben siehst du, was <b>gerade läuft</b> und was <b>als Nächstes</b> kommt.</p>`],
+      ['link', 'share', 'Gespeichert im Link', `
+        <p>Deine Auswahl mit Zeiten und Notizen steckt <b>komprimiert in der Adresse</b> der Seite. Es gibt kein Konto und keinen Server.</p>
+        <ul>
+          <li><b>Lesezeichen setzen</b>: so hast du deinen Plan immer wieder.</li>
+          <li><b>Link teilen</b> (links im Menü): Wer ihn öffnet, sieht genau deinen Fahrplan.</li>
+          <li>Öffnest du einen fremden Link, fragt die Seite: <b>ersetzen</b>, <b>zusammenführen</b> oder <b>behalten</b>.</li>
+          <li>Öffnest du die Seite ohne Link, kommt dein zuletzt benutzter Plan zurück.</li>
+        </ul>`],
+      ['gruppe', 'users', 'Gemeinsam planen (Gruppe)', `
+        <ol>
+          <li><b>Gruppe erstellen</b> (links unter „Gruppe“ oder in „Mein Fahrplan“) und deinen Namen eingeben.</li>
+          <li>Den <b>Einladungslink</b> an deine Leute schicken. Wer ihn öffnet, gibt sich ebenfalls einen Namen. Alternativ: Link kopieren und unter <b>Gruppe beitreten</b> einfügen – praktisch in der Web-App.</li>
+          <li>Fertig: Jede Person wählt ihre Talks wie gewohnt.</li>
+        </ol>
+        <ul>
+          <li>Dein Plan wird <b>automatisch geteilt</b>, ein paar Sekunden nach jeder Änderung. Oben steht dann leise „geteilt 11:42“.</li>
+          <li>Die Pläne der anderen kommen <b>jede Minute von selbst</b>, solange die Seite offen ist. Ändert jemand etwas, erscheint ein kurzer Hinweis.</li>
+          <li>Jede Person kann <b>nur ihren eigenen Plan</b> ändern. Konflikte gibt es deshalb nicht.</li>
+          <li>Im <b>Gesamtplan</b> siehst du, wer gerade wo ist und wer welche Talks besucht. Personen lassen sich per Tippen <b>ein- und ausblenden</b>, und „Nur gemeinsame Talks“ zeigt, wo ihr zusammen seid.</li>
+          <li>Im Kalender und in der Liste stehen die <b>Kürzel</b> der anderen direkt am Talk.</li>
+          <li>Die Pläne laufen <b>verschlüsselt</b> über öffentliche Nostr-Relays. Wer den Einladungslink hat, kann alle Pläne der Gruppe lesen, also nur an Vertraute weitergeben.</li>
+        </ul>`],
+      ['handy', 'phone', 'Auf dem Handy weiterplanen', `
+        <p>Du planst am Laptop und willst denselben Plan auf dem Smartphone? Tippe links unter „Gruppe“ auf <b>„Aufs Handy“</b> (oder bei „Link teilen“ auf „Für mich – aufs Handy“) und scanne den <b>QR-Code</b> mit dem Handy.</p>
+        <ul>
+          <li>Auf dem Handy bist du dann <b>dieselbe Person</b> mit demselben Namen in der Gruppe, nicht eine zweite.</li>
+          <li>Der Plan vom sendenden Gerät ist die <b>Master-Version</b>. Beim Öffnen fragt das Handy nach und <b>ersetzt</b> nach deiner Bestätigung den Plan, der dort bisher war. So gibt es zu Beginn nur einen Stand.</li>
+          <li>Änderungen werden zwischen deinen Geräten <b>automatisch abgeglichen</b>. Änderst du auf beiden Geräten etwas, werden die Änderungen pro Talk zusammengeführt.</li>
+          <li>Diesen Link <b>nur an dich selbst</b> schicken: Wer ihn hat, kann deinen Plan ändern. Für andere gibt es „Einladen“.</li>
+        </ul>
+        <p>Ohne Gruppe reicht der normale Link: Er enthält deinen Plan, wird aber nicht abgeglichen.</p>`],
+      ['daten', 'download', 'Export, Import, Kalender', `
+        <ul>
+          <li><b>Export als JSON</b> speichert deinen Plan als Datei, <b>Import aus JSON</b> lädt ihn wieder, als Ersatz oder zusammengeführt.</li>
+          <li><b>In Kalender (.ics)</b> legt deine Talks in deinen Handy- oder Computer-Kalender, mit deinen Komme/Gehe-Zeiten.</li>
+          <li><b>Gerät zurücksetzen</b> (Menü bzw. Zahnrad) löscht alles <b>auf diesem Gerät</b>: Auswahl, Gruppe, Name, Einstellungen. Zum Bestätigen „reset“ eingeben. Deine anderen Geräte und die Gruppe bleiben unverändert.</li>
+        </ul>`],
+      ['offline', 'monitor', 'Offline und als App', `
+        <p>Nach dem ersten Öffnen funktioniert die Seite <b>auch ohne Internet</b>, mit dem zuletzt geladenen Fahrplan. Ist wieder Netz da, aktualisiert sie sich von selbst.</p>
+        <p>Am Handy kannst du sie über „Teilen → Zum Home-Bildschirm“ wie eine App ablegen.</p>
+        <ul>
+          <li><b>Ohne Gruppe:</b> Öffne zuerst deinen Plan in Safari und füge die Seite <i>dann</i> hinzu – dein Plan steckt im Link und kommt mit.</li>
+          <li><b>Mit Gruppe:</b> Die App hat auf dem iPhone einen <b>eigenen Speicher</b>, getrennt von Safari, und kennt deine Gruppe zuerst nicht. In Safari „Link teilen → Für mich – aufs Handy“ antippen, den Link kopieren und in der App unter <b>„Link einfügen“</b> einsetzen. Danach bist du in der App dieselbe Person.</li>
+          <li>Links und QR-Codes öffnet das iPhone immer in Safari, nie direkt in der App. Deshalb der Weg über „Link einfügen“.</li>
+          <li><b>Updates:</b> Gibt es eine neue Version, zeigt die Seite oben „Neue Version verfügbar“. Ein Tipp auf <b>Neu laden</b> genügt – deine Talks und deine Gruppe bleiben erhalten.</li>
+        </ul>`],
+      ['aussehen', 'moon', 'Darstellung und Sprache', `
+        <p>Unten im Menü: <b>System</b> (Standard, folgt deinem Gerät), <b>Hell</b>, <b>Dunkel</b> oder <b>Auto</b> (abends von 19 bis 7 Uhr dunkel).</p>
+        <p>Darunter wechselst du die <b>Sprache</b>: Auto (wie dein Browser), Deutsch oder English.</p>`],
+    ];
+    $('#view').innerHTML = `
+      <div class="mx-auto max-w-3xl px-3 py-4 pb-24 sm:px-5 lg:py-6 lg:pb-10">
+        <h1 class="text-2xl font-bold">${L('Anleitung', 'Guide')}</h1>
+        <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">${L('So planst du deinen Congress – allein oder mit Freund*innen.', 'How to plan your Congress – alone or with friends.')}</p>
+        <nav class="mt-4 flex flex-wrap gap-1.5">${sections.map(([id, , title]) => `<a href="#" data-help-jump="${id}" class="rounded-full border border-slate-200 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-ink-700 dark:hover:bg-ink-800">${esc(title)}</a>`).join('')}</nav>
+        <div class="mt-4 space-y-3">${sections.map(([id, ic, title, body]) => `
+          <section id="hilfe-${id}" class="scroll-mt-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-ink-800 dark:bg-ink-900">
+            <h2 class="flex items-center gap-2 font-semibold"><span class="grid size-7 place-items-center rounded-full bg-orange-100 text-orange-600 dark:bg-orange-500/15 dark:text-orange-300">${icon(ic, 'size-4')}</span>${esc(title)}</h2>
+            <div class="help-body mt-2 space-y-2 text-sm leading-relaxed text-slate-700 dark:text-slate-300">${body}</div>
+          </section>`).join('')}
+        </div>
+        <p class="mt-6 text-center text-xs text-slate-400 dark:text-slate-500">${L('Inoffizielle Planungshilfe · Daten vom offiziellen Fahrplan', 'Unofficial planning aid · data from the official schedule')}</p>
+      </div>`;
+    $('#view').querySelectorAll('[data-help-jump]').forEach((a) => a.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      document.getElementById('hilfe-' + a.dataset.helpJump)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+  }
+
+  function render(opts) {
+    renderSidebar();
+    renderTopbar();
+    renderBottomNav();
+    if (!data) {
+      $('#view').innerHTML = '<div class="grid h-64 place-items-center text-slate-500">' + L('Fahrplan wird geladen …', 'Loading schedule …') + '</div>';
+      return;
+    }
+    const main = $('#main');
+    const keep = main.scrollTop;
+    if (route.view !== 'mein') groupCardOpen = false;   // Gruppen-Zeile ist beim Öffnen von „Mein Fahrplan“ immer zu
+    if (route.view === 'kalender') renderCalendar(opts);
+    else if (route.view === 'liste') renderList();
+    else if (route.view === 'mein') renderMine();
+    else if (route.view === 'gruppe') renderGroupView();
+    else if (route.view === 'anleitung') renderHelp();
+    else renderSpeakers();
+    if (opts && opts.scroll) { if (route.view !== 'kalender') main.scrollTop = 0; }
+    else main.scrollTop = keep;
+    renderModal();
+    document.title = (route.e && data.byGuid[route.e] ? data.byGuid[route.e].title + ' · ' : '') + L('Mein Fahrplan · ', 'My schedule · ') + (data.acronym || '').toUpperCase();
+  }
+
+  // ---------------------------------------------------------------- Ereignisse
+  const actions = {
+    'open-menu': () => {   // Menü-Symbol schaltet um: die Kopfleiste liegt auf dem Handy über dem offenen Menü
+      if (!$('#drawer-overlay').classList.contains('hidden')) { actions['close-menu'](); return; }
+      $('#sidebar').classList.remove('-translate-x-full'); $('#drawer-overlay').classList.remove('hidden');
+    },
+    'close-menu': () => { $('#sidebar').classList.add('-translate-x-full'); $('#drawer-overlay').classList.add('hidden'); },
+    'close-detail': closeDetail,
+    lang: (t) => {
+      const l = t.dataset.lang;
+      if ((store.settings.lang || 'auto') === l) return;
+      store.settings.lang = l; save();
+      location.reload();
+    },
+    theme: (t) => { store.settings.theme = t.dataset.theme; store.settings.themeChosen = true; save(); applyTheme(); render(); },
+    'cycle-theme': () => {
+      const i = THEMES.findIndex((x) => x.id === store.settings.theme);
+      const next = THEMES[(i + 1) % THEMES.length];
+      store.settings.theme = next.id; store.settings.themeChosen = true; save(); applyTheme(); render();
+      toast(`${L('Darstellung', 'Appearance')}: ${next.label}`);
+    },
+    'list-day': (t) => { listState.day = t.dataset.day; renderList(); },
+    'list-mine': () => { listState.mine = !listState.mine; renderList(); },
+    'list-filters': () => { listState.open = !listState.open; renderList(); },
+    'list-reset': () => { Object.assign(listState, { q: '', day: '', track: '', room: '', lang: '', mine: false }); renderList(); },
+    room: (t) => {
+      const name = t.dataset.room;
+      const h = new Set(store.settings.hiddenRooms || []);
+      h.has(name) ? h.delete(name) : h.add(name);
+      store.settings.hiddenRooms = [...h]; save(); render();
+    },
+    export: () => { actions['close-menu'](); doExport(); },
+    import: () => { actions['close-menu'](); doImport(); },
+    ics: () => { actions['close-menu'](); doIcs(); },
+    share: () => { actions['close-menu'](); doShare(); },
+    refresh: () => refresh(true),
+    'group-create': () => { actions['close-menu'](); runGroup('create', groupCreate); },
+    'group-save': () => { actions['close-menu'](); clearTimeout(autoTimer); groupUi.error = ''; autoSave(); },
+    'group-load': () => { actions['close-menu'](); runGroup('load', () => groupLoad(false)); },
+    'group-invite': () => { actions['close-menu'](); showInvite(false); },
+    'group-leave': () => { actions['close-menu'](); leaveGroup(); },
+    'side-cal': () => { sideCalOpen = !sideCalOpen; renderSidebar(); },
+    'group-rename': () => { actions['close-menu'](); renameMe(); },
+    'group-device': () => { actions['close-menu'](); showDevice(); },
+    'paste-link': () => { actions['close-menu'](); pasteLink(); },
+    'group-join': () => { actions['close-menu'](); pasteLink(true); },
+    'reset-device': () => { actions['close-menu'](); resetDevice(); },
+    'gp-person': (t) => {
+      const h = new Set(store.settings.gpHidden || []);
+      h.has(t.dataset.pk) ? h.delete(t.dataset.pk) : h.add(t.dataset.pk);
+      store.settings.gpHidden = [...h]; save(); render();
+    },
+    'gp-where': (t) => { const pk = t.dataset.pk; if (gpOpen.has(pk)) { gpOpen.delete(pk); gpAll.delete(pk); } else gpOpen.add(pk); render(); },
+    'gp-more': (t) => { const pk = t.dataset.pk; gpAll.has(pk) ? gpAll.delete(pk) : gpAll.add(pk); render(); },
+    'gp-all': () => { store.settings.gpHidden = []; save(); render(); },
+    clear: async () => {
+      const n = Object.keys(store.sel).length;
+      const ok = await askChoice(L('Alles entfernen?', 'Remove everything?'), L(`Damit werden alle ${n} gewählten Talks samt Notizen aus diesem Browser gelöscht. Tipp: Vorher exportieren.`, `This deletes all ${n} selected talks with their notes from this browser. Tip: export first.`),
+        [{ id: 'export', label: L('Erst exportieren', 'Export first') }, { id: 'yes', label: L('Alles entfernen', 'Remove all'), danger: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
+      if (ok === 'export') { doExport(); return; }
+      if (ok !== 'yes') return;
+      store.sel = {}; save(); render(); toast(L('Fahrplan geleert', 'Schedule cleared'));
+    },
+    'drop-missing': () => { missing().forEach((g) => delete store.sel[g]); save(); render(); },
+    'reset-window': () => { const e = data.byGuid[route.e]; if (e) { store.sel[e.code].a = 0; store.sel[e.code].l = e.dur; save(); render(); } },
+  };
+
+  document.addEventListener('click', (ev) => {
+    // Aufklappmenü schließen: nach Auswahl oder bei Tipp daneben
+    document.querySelectorAll('details[data-menu][open]').forEach((d) => {
+      if (!d.contains(ev.target) || ev.target.closest('[data-action]')) d.removeAttribute('open');
+    });
+    const t = ev.target.closest('[data-toggle],[data-open],[data-action]');
+    if (!t || t.closest('#dialog-root')) return;
+    if (t.dataset.toggle) { ev.preventDefault(); ev.stopPropagation(); toggleSel(data.byGuid[t.dataset.toggle]); return; }
+    if (t.dataset.open) {
+      ev.preventDefault();
+      if (route.e) location.replace(hashFor(Object.assign({}, route, { e: t.dataset.open })));
+      else openDetail(t.dataset.open);
+      $('#modal-root .overflow-y-auto')?.scrollTo(0, 0);
+      return;
+    }
+    const a = t.dataset.action;
+    if (a === 'only-mine' || a === 'gp-common') return; // Checkbox → change-Ereignis
+    if (actions[a]) actions[a](t, ev);
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      if ($('#dialog-root').innerHTML) { $('#dialog-root [data-dlg="__cancel"]')?.click(); return; }
+      if (route.e) { closeDetail(); return; }
+      actions['close-menu']();
+    }
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches('[role="button"][data-open]')) {
+      ev.preventDefault(); ev.target.click();
+    }
+  });
+  document.addEventListener('change', (ev) => {
+    const t = ev.target;
+    if (t.matches('[data-action="only-mine"]')) { store.settings.onlyMine = t.checked; save(); render(); return; }
+    if (t.matches('[data-action="gp-common"]')) { store.settings.gpCommon = t.checked; save(); render(); return; }
+    if (t.matches('select[data-filter], input[type="checkbox"][data-filter]')) {
+      listState[t.dataset.filter] = t.type === 'checkbox' ? t.checked : t.value;
+      renderList();
+      return;
+    }
+    if (t.matches('#modal-root [data-field]')) {
+      const e = data.byGuid[route.e];
+      const s = e && store.sel[e.code];
+      if (!s) return;
+      if (t.dataset.field === 'note') { s.note = t.value; save(); render(); return; }
+      const ms = timeToMs(e, t.value);
+      if (ms === null) return;
+      const w = win(e);
+      if (t.dataset.field === 'arrive') {
+        s.a = clamp(Math.round((ms - e.start) / MIN), 0, e.dur);
+        if (s.a > w.l) s.l = s.a;
+      } else {
+        s.l = clamp(Math.round((ms - e.start) / MIN), 0, e.dur);
+        if (s.l < w.a) s.a = s.l;
+      }
+      if (ms < e.start || ms > e.end) toast(L(`Nur innerhalb ${hm(e.start)}–${hm(e.end)} möglich`, `Only possible within ${hm(e.start)}–${hm(e.end)}`), 'warn');
+      save(); render();
+    }
+  });
+  document.addEventListener('input', (ev) => {
+    const t = ev.target;
+    if (t.matches('input[data-filter="q"]')) { listState.q = t.value; renderListResults(); }
+    if (t.matches('input[data-speaker-q]')) { speakerQuery = t.value; renderSpeakerResults(); }
+    if (t.matches('#modal-root textarea[data-field="note"]')) {
+      const e = data.byGuid[route.e]; const s = e && store.sel[e.code]; if (s) { s.note = t.value; save(); }
+    }
+  });
+
+  // Jede Minute: Theme (abends dunkel), Jetzt-Linie, Jetzt/Als-Nächstes
+  setInterval(() => {
+    applyTheme();
+    const busy = document.activeElement && document.activeElement.matches('input, textarea, select');
+    if (!busy && !$('#dialog-root').innerHTML && (route.view === 'kalender' || route.view === 'mein' || route.view === 'gruppe')) render();
+  }, 60 * 1000);
+  // Alle 10 Minuten nach Fahrplan-Änderungen schauen
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    refresh(false);
+  }, 10 * 60 * 1000);
+  // Gruppe: jede Minute im Hintergrund abgleichen, solange die Seite sichtbar ist
+  setInterval(() => syncSoon(SYNC_MS - 5000), SYNC_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') { applyTheme(); render(); syncSoon(15 * 1000); }
+  });
+
+  // ---------------------------------------------------------------- Neue Version?
+  // Die App läuft oft lange im Hintergrund (iPhone-Web-App). Beim Zurückholen und
+  // regelmäßig beim Server nachsehen, ob es eine neuere Fassung gibt.
+  let lastUpdateCheck = 0;
+  let updateOffered = null;
+  async function checkForUpdate(force) {
+    if (!navigator.onLine || !/^https?:$/.test(location.protocol)) return;
+    if (!force && Date.now() - lastUpdateCheck < 2 * 60 * 1000) return;
+    lastUpdateCheck = Date.now();
+    try {
+      const res = await fetch('./?vcheck=' + Date.now(), { cache: 'no-store' });
+      if (!res.ok) return;
+      const m = (await res.text()).match(/window\.APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
+      const latest = m && m[1];
+      const cur = window.APP_VERSION || '0';
+      if (!latest || latest === cur || latest === updateOffered) return;
+      if (/^\d+$/.test(latest) && /^\d+$/.test(cur) && +latest < +cur) return;
+      updateOffered = latest;
+      showUpdateBanner();
+    } catch (e) { /* offline oder Server nicht erreichbar: nächstes Mal */ }
+  }
+  function showUpdateBanner() {
+    document.getElementById('update-banner')?.remove();
+    const el = document.createElement('div');
+    el.id = 'update-banner';
+    el.className = 'update-banner fixed inset-x-3 z-[95] mx-auto flex max-w-md items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-2xl dark:bg-slate-100 dark:text-slate-900';
+    el.setAttribute('role', 'status');
+    el.innerHTML = `${icon('refresh', 'size-5 shrink-0 text-orange-400 dark:text-orange-500')}
+      <span class="min-w-0 flex-1"><span class="block font-semibold">${L('Neue Version verfügbar', 'New version available')}</span><span class="block text-xs opacity-75">${L('Deine Talks und deine Gruppe bleiben erhalten.', 'Your talks and your group are kept.')}</span></span>
+      <button type="button" data-update="reload" class="shrink-0 rounded-lg bg-orange-500 px-3 py-2 font-semibold text-white hover:bg-orange-600">${L('Neu laden', 'Reload')}</button>
+      <button type="button" data-update="later" class="-mr-1 shrink-0 rounded-lg p-1.5 opacity-70 hover:opacity-100" aria-label="${L('Später', 'Later')}">${icon('x', 'size-4')}</button>`;
+    el.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-update]');
+      if (!b) return;
+      if (b.dataset.update === 'reload') location.reload();   // Auswahl liegt schon im Speicher; offenes Teilen holt die App danach nach
+      else el.remove();
+    });
+    document.body.appendChild(el);
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+  window.addEventListener('online', () => checkForUpdate(true));
+  setTimeout(() => checkForUpdate(true), 8000);
+  setInterval(() => { if (document.visibilityState === 'visible') checkForUpdate(true); }, 30 * 60 * 1000);
+
+  // ---------------------------------------------------------------- Start
+  // Offline-Fähigkeit: Service Worker (geht nur über http(s), nicht per file://)
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('load', () => {
+      // Versionsnummer im Namen: neue Fassung = neuer Service Worker, auch hinter einem CDN-Cache
+      navigator.serviceWorker.register('sw.js?v=' + encodeURIComponent(window.APP_VERSION || '0')).catch(() => { /* ohne Offline-Modus weiter */ });
+    });
+  }
+  // Zoomen am Smartphone verhindern (Safari ignoriert user-scalable=no):
+  // Pinch-Gesten abfangen (nur iOS-Gesten, kein touchmove – das würde das Scrollen bremsen).
+  // Doppeltipp-Zoom ist per CSS (touch-action: manipulation) aus.
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
+  // Kalender-Kopf so breit wie der sichtbare Bereich (bleibt beim seitlichen Scrollen stehen)
+  window.addEventListener('resize', () => {
+    const head = document.querySelector('.cal-head');
+    if (head) head.style.width = $('#main').clientWidth + 'px';
+  });
+  window.addEventListener('offline', () => { toast(L('Offline – der Fahrplan funktioniert trotzdem', 'Offline – the schedule still works'), 'warn'); renderSidebar(); renderTopbar(); });
+  window.addEventListener('online', () => { toast(L('Wieder online', 'Back online')); renderSidebar(); renderTopbar(); refresh(false); syncSoon(0); autoSave(); });
+
+  (async () => {
+    applyTheme();
+    let initial = null;
+    try { const c = localStorage.getItem(CACHE_KEY); if (c) initial = JSON.parse(c); } catch (e) { initial = null; }
+    if (!initial || !initial.schedule) initial = window.FAHRPLAN_FALLBACK || null;
+    if (initial) data = normalize(initial);
+    parseHash();
+    if (data) {
+      if (!location.hash.includes('day=')) route.day = defaultDay();
+      if (!data.days.some((d) => d.index === route.day)) route.day = defaultDay();
+    }
+    // Auswahl aus der Adresse; ohne p= → zuletzt benutzter Plan
+    const q = location.hash.split('?')[1] || '';
+    try {
+      // Geräte-Link: Dessen Plan wird erst nach Bestätigung übernommen (adoptDevice)
+      let sel = deviceFromHash() ? null : await selFromQuery(q);
+      // Adresse ohne Auswahl (z. B. #/gruppe oder leer): zuletzt benutzten Plan zeigen
+      if (sel === null && store.lastP) sel = await decodeP(store.lastP);
+      store.sel = sel || {};
+    } catch (e) {
+      store.sel = {};
+      toast(L('Der Link ist beschädigt – Auswahl konnte nicht gelesen werden', 'The link is damaged – selection could not be read'), 'error');
+    }
+    // Geräte-Link (eigene Identität) oder Einladungslink? Schlüssel wandern in
+    // localStorage und verschwinden aus der Adresse.
+    const dev = deviceFromHash();
+    const devJoined = dev ? await adoptDevice(dev) : false;
+    const gk = groupFromHash();
+    const joined = gk ? await joinGroup(gk) : false;
+    // Zuletzt bekannte Pläne der anderen (auch offline sichtbar)
+    if (group && group.members) await setMembers(group.members);
+    withDur();
+    save();
+    render({ scroll: true });
+    refresh(false);
+    // Neu beigetreten: Name festlegen und eigenen Plan teilen.
+    // Sonst mit Gruppenschlüssel automatisch alle Pläne holen.
+    if (devJoined) runGroup('join', afterDevice);
+    else if (joined) runGroup('join', afterJoin);
+    else if (group && navigator.onLine) runGroup('load', () => groupLoad(true), true);
+    // Erster Start als Web-App: einmal fragen, ob Gruppe/Plan aus dem Browser mitkommen soll
+    if (!dev && !gk) setTimeout(appFirstRun, 1200);
+  })();
+})();

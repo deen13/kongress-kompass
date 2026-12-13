@@ -1,0 +1,13 @@
+#!/bin/sh
+# Verhindert Commits mit einer echten E-Mail-Adresse.
+# Erlaubt sind nur GitHub-noreply-Adressen (…@users.noreply.github.com).
+for who in AUTHOR COMMITTER; do
+  email=$(git var GIT_${who}_IDENT | sed -E 's/.*<([^>]*)>.*/\1/')
+  case "$email" in
+    *@users.noreply.github.com) ;;
+    *)
+      echo "✋ Commit abgelehnt: $who-E-Mail ist keine GitHub-noreply-Adresse." >&2
+      echo "   Einstellen mit: git config user.email \"<id>+<login>@users.noreply.github.com\"" >&2
+      exit 1 ;;
+  esac
+done
