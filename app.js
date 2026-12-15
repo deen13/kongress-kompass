@@ -532,7 +532,7 @@
     if (r.e) parts.push('e=' + encodeURIComponent(r.e));
     const p = encodeSel(store.sel);
     if (p) parts.push('p=' + p);
-    if (group && groupInUrl) parts.push('g=' + group.skHex);
+    if (groupInUrl && hasGroup()) parts.push('g=' + gs.list[0].skHex);
     return '#/' + r.view + (parts.length ? '?' + parts.join('&') : '');
   }
   const shareUrl = (view = 'mein') => location.origin + location.pathname + hashFor({ view, day: route.day, e: null });
@@ -559,7 +559,8 @@
     const dev = deviceFromHash();
     const devJoined = dev ? await adoptDevice(dev) : false;
     const gk = groupFromHash();
-    const joined = gk ? await joinGroup(gk) : false;
+    const joined = gk ? joinGroup(gk.sk, gk.label) : null;
+    if (joined) await setMembers();
     let other = null;
     if (!ownEntry && data && !dev) {
       try { other = await selFromQuery(q); } catch (e) { other = null; toast(L('Der Link ist beschädigt', 'The link is damaged'), 'error'); }
@@ -579,7 +580,7 @@
     const scroll = route.view !== prevView || route.day !== prevDay;
     render({ scroll });
     if (devJoined) runGroup('join', afterDevice);
-    else if (joined) runGroup('join', afterJoin);
+    else if (joined) runGroup('join', () => afterJoin(joined));
   });
 
   // ---------------------------------------------------------------- UI-Bausteine
@@ -612,10 +613,7 @@
   // ---------------------------------------------------------------- Seitenleiste / Navigation
   let sideAdvOpen = false;
   let sideCalOpen = false;    // Tage unter „Programm-Kalender“ aufgeklappt
-  let sideGAdvOpen = false;   // „Erweitert“ in der Gruppe aufgeklappt
-  document.addEventListener('toggle', (ev) => { if (ev.target.matches && ev.target.matches('details[data-side-gadv]')) sideGAdvOpen = ev.target.open; }, true);
-  let sideGroupOpen = false;   // Gruppen-Status im Menü aufgeklappt
-  document.addEventListener('toggle', (ev) => { if (ev.target.matches && ev.target.matches('details[data-side-group]')) sideGroupOpen = ev.target.open; }, true);   // „Erweitert“ im Menü aufgeklappt (bleibt beim Neuzeichnen)
+  // „Erweitert“ im Menü aufgeklappt (bleibt beim Neuzeichnen)
   document.addEventListener('toggle', (ev) => { if (ev.target.matches && ev.target.matches('details[data-side-adv]')) sideAdvOpen = ev.target.open; }, true);
   // „Annas Fahrplan“, bei s/ß/x/z am Ende „Max’ Fahrplan“; englisch „Anna’s schedule“
   const planOf = (name) => EN ? `${name}’s schedule` : `${name}${/[sßxz]$/i.test(name) ? '’' : 's'} Fahrplan`;
@@ -660,7 +658,7 @@
       <div class="flex h-14 items-center gap-3 px-4 lg:h-16">
         <div class="grid size-9 place-items-center rounded-lg bg-orange-500 font-mono text-sm font-bold text-white shadow-sm">${esc((data?.acronym || '40c3').toUpperCase().slice(0, 4))}</div>
         <div class="min-w-0 leading-tight">
-          <div class="truncate font-semibold">${group && group.name ? esc(planOf(group.name)) : L('Mein Fahrplan', 'My schedule')}</div>
+          <div class="truncate font-semibold">${hasGroup() && myName() ? esc(planOf(myName())) : L('Mein Fahrplan', 'My schedule')}</div>
           <div class="truncate text-xs text-slate-500 dark:text-slate-400">${esc(data?.title || 'Chaos Communication Congress')}</div>
         </div>
         <button type="button" data-action="close-menu" class="ml-auto rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 lg:hidden dark:hover:bg-ink-800" aria-label="${L('Menü schließen', 'Close menu')}">${icon('x')}</button>
@@ -675,7 +673,7 @@
           ${days && sideCalOpen ? `<div class="ml-[1.4rem] space-y-0.5 border-l border-slate-200 pl-2 dark:border-ink-800">${days}</div>` : ''}
           ${navItem('liste', L('Programm-Liste', 'Programme list'), 'list')}
           ${navItem('mein', L('Mein Fahrplan', 'My schedule'), 'star', count || '')}
-          ${navItem('gruppe', L('Gesamtplan', 'Group plan'), 'users', group ? Object.keys(members).length + 1 : '')}
+          ${navItem('gruppe', L('Gesamtplan', 'Group plan'), 'users', hasGroup() ? Object.keys(members).length + 1 : '')}
           ${navItem('vortragende', L('Vortragende', 'Speakers'), 'mic')}
           ${navItem('anleitung', L('Anleitung', 'Guide'), 'help')}
         </nav>
@@ -694,23 +692,7 @@
           </details>
         </div>
 
-        ${(() => {
-          const head = `<span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">${L('Gruppe', 'Group')}</span>`;
-          const h = groupHealth();
-          if (!h) return `<div class="mt-5 px-3">${head}</div>`;
-          // Status eingeklappt; nur Zustand mit Punkt sichtbar
-          return `<details data-side-group class="group/sg mt-5" ${sideGroupOpen ? 'open' : ''}>
-            <summary class="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-1 hover:bg-slate-200/60 dark:hover:bg-ink-850 [&::-webkit-details-marker]:hidden">
-              ${head}${groupDot()}<span class="text-xs font-medium ${HEALTH_TEXT[h.level]}">${esc(h.label)}</span>
-              <span class="ml-auto text-slate-400 transition-transform group-open/sg:rotate-180">${icon('chevron', 'size-4')}</span>
-            </summary>
-            <div class="px-3 pt-1 pb-1 text-xs text-slate-500 dark:text-slate-400">
-              ${h.why ? `<div class="mb-0.5 font-medium ${HEALTH_TEXT[h.level]}">${esc(h.why)}</div>` : ''}
-              ${esc(groupStatus())}<br><span data-save-badge>${saveBadge()}</span>
-            </div>
-          </details>`;
-        })()}
-        <div class="mt-1 space-y-0.5">${groupButtons(true)}</div>
+        ${sideGroups()}
 
         <div class="mt-5 space-y-3 border-t border-slate-200 pt-4 dark:border-ink-800">
         <div>
@@ -740,7 +722,7 @@
       <button type="button" data-action="open-menu" class="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-ink-800" aria-label="${L('Menü', 'Menu')}">${icon('menu')}</button>
       <div class="min-w-0 flex-1">
         <div class="truncate font-semibold leading-tight">${titles[route.view]}</div>
-        <div class="truncate text-xs text-slate-500 dark:text-slate-400">${esc(data?.acronym?.toUpperCase() || '')} · ${data ? myEvents().length : 0} ${L('Talks gewählt', 'talks selected')}${navigator.onLine ? '' : ' · <span class="font-semibold text-amber-600 dark:text-amber-400">offline</span>'}${typeof group !== 'undefined' && group && group.name ? ` · <span data-save-badge>${saveBadge()}</span>` : ''}</div>
+        <div class="truncate text-xs text-slate-500 dark:text-slate-400">${esc(data?.acronym?.toUpperCase() || '')} · ${data ? myEvents().length : 0} ${L('Talks gewählt', 'talks selected')}${navigator.onLine ? '' : ' · <span class="font-semibold text-amber-600 dark:text-amber-400">offline</span>'}${sharing() ? ` · <span data-save-badge>${saveBadge()}</span>` : ''}</div>
       </div>`;
   }
 
@@ -753,7 +735,7 @@
         ${badge ? `<span class="absolute top-1 left-1/2 ml-2 rounded-full bg-orange-500 px-1.5 text-[10px] font-semibold leading-4 text-white">${badge}</span>` : ''}</a>`;
     };
     $('#bottomnav').innerHTML = item('kalender', L('Kalender', 'Calendar'), 'calendar') + item('liste', L('Liste', 'List'), 'list')
-      + item('mein', L('Mein Plan', 'My plan'), 'star', count || '') + item('gruppe', L('Gruppe', 'Group'), 'users', group ? Object.keys(members).length + 1 : '')
+      + item('mein', L('Mein Plan', 'My plan'), 'star', count || '') + item('gruppe', L('Gruppe', 'Group'), 'users', hasGroup() ? Object.keys(members).length + 1 : '')
       + item('vortragende', L('Personen', 'People'), 'mic');
   }
 
@@ -1030,7 +1012,7 @@
   // ---------------------------------------------------------------- Mein Fahrplan
   // Home-Bildschirm-App, noch leer: zeigen, wie der Plan aus Safari herüberkommt
   function appWelcome() {
-    if (!STANDALONE || Object.keys(store.sel).length || group) return '';
+    if (!STANDALONE || Object.keys(store.sel).length || hasGroup()) return '';
     return `
       <div class="mt-4 rounded-xl border border-orange-200 bg-orange-50 p-4 text-sm dark:border-orange-500/30 dark:bg-orange-500/10">
         <div class="flex items-start gap-3">
@@ -1060,18 +1042,18 @@
       `<p>Löscht <b>auf diesem Gerät</b>:</p>
        <ul class="mt-1 list-disc space-y-0.5 pl-5">
          <li>deine Auswahl${n ? ` (${n} Talk${n === 1 ? '' : 's'})` : ''} mit Zeiten und Notizen</li>
-         ${group ? `<li>die Gruppe, deinen Namen „${esc(group.name || '')}“ und deinen Schlüssel</li>` : ''}
+         ${hasGroup() ? `<li>${gs.list.length === 1 ? 'die Gruppe' : `alle ${gs.list.length} Gruppen`}, deinen Namen „${esc(myName())}“ und deine Schlüssel</li>` : ''}
          <li>Einstellungen und den gespeicherten Fahrplan</li>
        </ul>
-       <p class="mt-2"><b>Nicht betroffen:</b> deine anderen Geräte${group ? ' und die Gruppe – dein zuletzt geteilter Plan bleibt dort sichtbar' : ''}. ${group ? 'Ohne Geräte-Link kannst du hier nicht mehr als dieselbe Person beitreten.' : ''}</p>
+       <p class="mt-2"><b>Nicht betroffen:</b> deine anderen Geräte${hasGroup() ? ' und die Gruppen – dein zuletzt geteilter Plan bleibt dort sichtbar' : ''}. ${hasGroup() ? 'Ohne Geräte-Link kannst du hier nicht mehr als dieselbe Person beitreten.' : ''}</p>
        <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Tipp: Vorher „Als JSON speichern“.</p>`,
       `<p>Deletes <b>on this device</b>:</p>
        <ul class="mt-1 list-disc space-y-0.5 pl-5">
          <li>your selection${n ? ` (${n} talk${n === 1 ? '' : 's'})` : ''} with times and notes</li>
-         ${group ? `<li>the group, your name “${esc(group.name || '')}” and your key</li>` : ''}
+         ${hasGroup() ? `<li>${gs.list.length === 1 ? 'the group' : `all ${gs.list.length} groups`}, your name “${esc(myName())}” and your keys</li>` : ''}
          <li>settings and the stored schedule</li>
        </ul>
-       <p class="mt-2"><b>Not affected:</b> your other devices${group ? ' and the group – your last shared plan stays visible there' : ''}. ${group ? 'Without a device link you cannot rejoin here as the same person.' : ''}</p>
+       <p class="mt-2"><b>Not affected:</b> your other devices${hasGroup() ? ' and the groups – your last shared plan stays visible there' : ''}. ${hasGroup() ? 'Without a device link you cannot rejoin here as the same person.' : ''}</p>
        <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Tip: “Save as JSON” first.</p>`)}
        <label class="mt-3 block text-xs font-medium text-slate-600 dark:text-slate-300">${L('Zum Bestätigen <b>reset</b> eingeben', 'Type <b>reset</b> to confirm')}
          <input data-dlg-input class="${inputCls} mt-1" placeholder="reset" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
@@ -1096,7 +1078,7 @@
   // Einmaliger Hinweis beim ersten Start als Web-App (eigener Speicher, Gruppe fehlt)
   const APP_INTRO_KEY = 'fahrplan40c3:appIntro';
   async function appFirstRun() {
-    if (!STANDALONE || group) return;
+    if (!STANDALONE || hasGroup()) return;
     try { if (localStorage.getItem(APP_INTRO_KEY)) return; localStorage.setItem(APP_INTRO_KEY, '1'); } catch (e) { return; }
     if ($('#dialog-root').innerHTML) return;
     const n = Object.keys(store.sel).length;
@@ -1119,7 +1101,7 @@
     const parse = (t) => {
       const m = String(t || '').trim().match(/#\/?[a-z]+\?[^\s]*/);
       const q = m ? m[0].split('?')[1] || '' : '';
-      return m && (joinOnly ? /(^|&)g=/ : /(^|[?&])(p|t|g)=/).test(q) ? m[0] : null;
+      return m && (joinOnly ? /(^|&)gs?=/ : /(^|[?&])(p|t|gs?)=/).test(q) ? m[0] : null;
     };
     lastDialogValue = '';
     const ok = await askChoice(joinOnly ? L('Gruppe beitreten', 'Join group') : L('Link einfügen', 'Paste link'),
@@ -1408,9 +1390,9 @@
               ` : ''}
             </div>
 
-            ${group && othersFor(e).length ? `
+            ${hasGroup() && othersFor(e).length ? `
             <div class="mt-4">
-              <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">${L('Aus deiner Gruppe dabei', 'From your group')}</h3>
+              <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">${gs.list.length > 1 ? L('Aus deinen Gruppen dabei', 'From your groups') : L('Aus deiner Gruppe dabei', 'From your group')}</h3>
               <div class="mt-2 flex flex-wrap gap-2">${othersFor(e).map((o) => `<span class="inline-flex items-center gap-1.5 text-sm"><span class="grid size-6 place-items-center rounded-full text-[10px] font-semibold text-white" style="background:${memberColor(o.pk)}">${esc(initials(o.name))}</span>${esc(o.name)} <span class="text-xs tabular-nums text-slate-500">${hm(o.w.from)}–${hm(o.w.to)}</span></span>`).join('')}</div>
             </div>` : ''}
 
@@ -1561,14 +1543,14 @@
 
   // Teilen: die Adresse IST der Fahrplan (#/mein?t=CODE~komme~gehe~notiz,…)
   async function doShare() {
-    if (group && group.meSk) {
+    if (sharing()) {
       const c = await askChoice(L('Link teilen', 'Share link'), L('Wofür ist der Link?', 'What is the link for?'),
         [{ id: 'device', label: L('Für mich – aufs Handy', 'For me – to my phone'), primary: true },
          { id: 'plan', label: L('Fahrplan zeigen (nur lesen)', 'Show schedule (read only)') },
-         { id: 'invite', label: L('Zur Gruppe einladen', 'Invite to the group') },
+         { id: 'invite', label: L('In eine Gruppe einladen', 'Invite to a group') },
          { id: null, label: L('Abbrechen', 'Cancel') }]);
       if (c === 'device') return showDevice();
-      if (c === 'invite') return showInvite(false);
+      if (c === 'invite') return showInvite(await pickGroup(L('Einladen', 'Invite')));
       if (c !== 'plan') return;
     }
     if (!Object.keys(store.sel).length) { toast(L('Wähle zuerst ein paar Talks aus', 'Select some talks first'), 'warn'); return; }
@@ -1581,58 +1563,104 @@
   }
 
 
-  // ---------------------------------------------------------------- Gruppe (Nostr, Logik in group.js)
-  // Jede Person hat einen eigenen Schlüssel und Namen und veröffentlicht nur
-  // ihren eigenen Plan (dasselbe kompakte p-Format wie in der URL). Der
-  // Gruppenschlüssel aus dem Einladungslink (#/mein?g=<hex>) verschlüsselt und
-  // verbindet die Pläne. Er wird in localStorage gemerkt und aus der Adresse
-  // entfernt – so landet er nicht in normalen Plan-Links.
-  const GROUP_KEY = 'fahrplan40c3:group';
+  // ---------------------------------------------------------------- Gruppen (Nostr, Logik in group.js)
+  // Man kann in mehreren Gruppen sein. In jede Gruppe geht NUR der eigene Plan
+  // (Name + eigene Auswahl), nie etwas, das man aus einer Gruppe gelesen hat.
+  // Pro Gruppe gibt es einen eigenen persönlichen Schlüssel: Wer in Gruppe A ist,
+  // kann nicht erkennen, dass man auch in Gruppe B ist.
+  // Der Gruppenschlüssel aus dem Einladungslink (#/mein?g=<hex>&gn=<Name>) wird
+  // in localStorage gemerkt und aus der Adresse entfernt.
+  const GROUPS_KEY = 'fahrplan40c3:groups';
+  const OLD_GROUP_KEY = 'fahrplan40c3:group';   // bis Version 57: genau eine Gruppe
   const groupUi = { busy: '', error: '', saving: false };
   const MEMBER_COLORS = ['#8b5cf6', '#0ea5e9', '#10b981', '#f43f5e', '#f59e0b', '#6366f1', '#14b8a6', '#ec4899'];
   let groupInUrl = false; // nur wenn localStorage nicht geht
-  // group = { skHex (Gruppe), meSk, mePk, name, base, syncedKey, lastSave, lastLoad, members: {pk: {name, p, created_at}} }
-  let group = loadGroup();
-  let members = {}; // pk -> { name, created_at, sel } (entpackt, ohne mich)
-  function loadGroup() {
+  // gs.me   = eigener Plan über alle Gruppen: name (Standard-Name), base (Zeitstempel
+  //           des neuesten bekannten eigenen Events), baseP (dessen Plan), syncedKey
+  // gs.list = [{ id, skHex, label, meSk, mePk, name, sharedKey, needsShare,
+  //             lastLoad, lastSave, loadError, saveError, members: {pk: {name, p, created_at}} }]
+  const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('');
+  let gs = loadGroups();
+  let members = {}; // pk -> { name, created_at, sel, gid } (entpackt, ohne mich, aus allen Gruppen)
+  function loadGroups() {
+    const me = { name: '', base: 0, baseP: null, syncedKey: null };
+    const ok = (g) => g && /^[0-9a-f]{64}$/.test(g.skHex);
     try {
-      const g = JSON.parse(localStorage.getItem(GROUP_KEY));
-      return g && /^[0-9a-f]{64}$/.test(g.skHex) ? g : null;
-    } catch (e) { return null; }
+      const s = JSON.parse(localStorage.getItem(GROUPS_KEY));
+      if (s && Array.isArray(s.list)) return { me: Object.assign(me, s.me), list: s.list.filter(ok) };
+      // Umzug aus Version ≤ 57 (eine Gruppe)
+      const old = JSON.parse(localStorage.getItem(OLD_GROUP_KEY));
+      if (ok(old)) {
+        const moved = {
+          me: { name: old.name || '', base: old.base || 0, baseP: old.baseP ?? null, syncedKey: old.syncedKey ?? null },
+          list: [{ id: newId(), skHex: old.skHex, label: '', meSk: old.meSk, mePk: old.mePk, name: old.name || '',
+            sharedKey: old.syncedKey ?? null, lastLoad: old.lastLoad, lastSave: old.lastSave, members: old.members || {} }],
+        };
+        localStorage.setItem(GROUPS_KEY, JSON.stringify(moved));
+        localStorage.removeItem(OLD_GROUP_KEY);
+        return moved;
+      }
+    } catch (e) { /* leer */ }
+    return { me, list: [] };
   }
-  function saveGroup() {
+  function saveGroups() {
     if (resetting) return;
     try {
-      if (group) localStorage.setItem(GROUP_KEY, JSON.stringify(group));
-      else localStorage.removeItem(GROUP_KEY);
+      localStorage.setItem(GROUPS_KEY, JSON.stringify(gs));
+      localStorage.removeItem(OLD_GROUP_KEY);
       groupInUrl = false;
-    } catch (e) { groupInUrl = !!group; }
+    } catch (e) { groupInUrl = gs.list.length > 0; }
   }
-  const inviteUrl = () => location.origin + location.pathname + '#/mein?g=' + group.skHex;
-  // Geräte-Link: Gruppe + MEIN privater Schlüssel + Name. Damit ist man auf dem
-  // zweiten Gerät dieselbe Person und bearbeitet denselben Plan. Nur für sich selbst!
+  const hasGroup = () => gs.list.length > 0;
+  const gById = (id) => gs.list.find((g) => g.id === id) || null;
+  const gLabel = (g) => g.label || (gs.list.length > 1 ? L(`Gruppe ${gs.list.indexOf(g) + 1}`, `Group ${gs.list.indexOf(g) + 1}`) : L('Gruppe', 'Group'));
+  // Teilt dieses Gerät gerade seinen Plan in mindestens eine Gruppe?
+  function sharing() { try { return gs.list.some((g) => g.name && g.meSk); } catch (e) { return false; } }
+  const myName = () => gs.me.name || (gs.list.find((g) => g.name) || {}).name || '';
+
+  const inviteUrl = (g) => location.origin + location.pathname + '#/mein?g=' + g.skHex + (g.label ? '&gn=' + encodeURIComponent(g.label) : '');
+  // Geräte-Link: ALLE Gruppen mit MEINEM jeweiligen privaten Schlüssel + Name.
+  // Damit ist man auf dem zweiten Gerät dieselbe Person in denselben Gruppen.
   // Der Link trägt außerdem den aktuellen Plan dieses Geräts (Master-Version)
-  // und seinen Zeitpunkt (t): Neuere Stände aus der Gruppe gewinnen später trotzdem.
+  // und seinen Zeitpunkt (t): Neuere Stände aus den Gruppen gewinnen später trotzdem.
   const deviceUrl = () => location.origin + location.pathname
-    + `#/mein?g=${group.skHex}&ich=${group.meSk}&n=${encodeURIComponent(group.name || '')}`
-    + `&p=${encodeSel(store.sel)}&t=${Math.floor(Date.now() / 1000)}`;
+    + '#/mein?gs=' + gs.list.filter((g) => g.meSk).map((g) => [g.skHex, g.meSk, encodeURIComponent(g.label || ''), encodeURIComponent(g.name || '')].join(':')).join(',')
+    + `&n=${encodeURIComponent(myName())}&p=${encodeSel(store.sel)}&t=${Math.floor(Date.now() / 1000)}`;
   function deviceFromHash() {
     const q = location.hash.split('?')[1] || '';
-    const g = rawParam(q, 'g'), me = rawParam(q, 'ich');
-    if (!g || !me || !/^[0-9a-fA-F]{64}$/.test(g) || !/^[0-9a-fA-F]{64}$/.test(me)) return null;
-    let name = '';
-    try { name = decodeURIComponent(rawParam(q, 'n') || '').trim().slice(0, 40); } catch (e) { name = ''; }
+    const hex = /^[0-9a-fA-F]{64}$/;
+    const dec = (s) => { try { return decodeURIComponent(s || '').trim().slice(0, 40); } catch (e) { return ''; } };
+    let list = [];
+    const multi = rawParam(q, 'gs');
+    if (multi) {
+      list = multi.split(',').map((x) => x.split(':')).filter(([g, me]) => hex.test(g || '') && hex.test(me || ''))
+        .map(([g, me, label, name]) => ({ g: g.toLowerCase(), me: me.toLowerCase(), label: dec(label), name: dec(name) }));
+    } else {   // Geräte-Link bis Version 57: eine Gruppe
+      const g = rawParam(q, 'g'), me = rawParam(q, 'ich');
+      if (g && me && hex.test(g) && hex.test(me)) list = [{ g: g.toLowerCase(), me: me.toLowerCase(), label: '', name: '' }];
+    }
+    if (!list.length) return null;
+    const name = dec(rawParam(q, 'n'));
+    list.forEach((x) => { if (!x.name) x.name = name; });
     const t = parseInt(rawParam(q, 't'), 10);
-    return { g: g.toLowerCase(), me: me.toLowerCase(), name, p: rawParam(q, 'p'), t: Number.isFinite(t) ? t : 0 };
+    return { list, name, p: rawParam(q, 'p'), t: Number.isFinite(t) ? t : 0 };
   }
-  const groupDirty = () => !!group && selKey(store.sel) !== (group.syncedKey ?? selKey({}));
-  const memberColor = (pk) => MEMBER_COLORS[parseInt(String(pk).slice(0, 6), 16) % MEMBER_COLORS.length];
-  const initials = (name) => String(name || '?').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?';
   function groupFromHash() {
     if (deviceFromHash()) return null;
-    const g = rawParam(location.hash.split('?')[1] || '', 'g');
-    return g && /^[0-9a-fA-F]{64}$/.test(g) ? g.toLowerCase() : null;
+    const q = location.hash.split('?')[1] || '';
+    const g = rawParam(q, 'g');
+    if (!g || !/^[0-9a-fA-F]{64}$/.test(g)) return null;
+    let label = '';
+    try { label = decodeURIComponent(rawParam(q, 'gn') || '').trim().slice(0, 40); } catch (e) { label = ''; }
+    return { sk: g.toLowerCase(), label };
   }
+  // Muss diese Gruppe meinen Plan (neu) bekommen?
+  const gDirty = (g) => !!(g.name && g.meSk) && (!!g.needsShare || selKey(store.sel) !== (g.sharedKey ?? selKey({})));
+  const groupDirty = () => gs.list.some(gDirty);
+  // Lokale Änderungen, die noch in keiner Gruppe stehen (für den Abgleich mit dem anderen Gerät)
+  const ownDirty = () => selKey(store.sel) !== (gs.me.syncedKey ?? selKey({}));
+  const memberColor = (pk) => MEMBER_COLORS[(parseInt(String(pk).slice(0, 6), 16) || 0) % MEMBER_COLORS.length];
+  const initials = (name) => String(name || '?').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?';
   function groupLib() {
     if (window.FahrplanGroup) return Promise.resolve(window.FahrplanGroup);
     return new Promise((resolve, reject) => {
@@ -1655,25 +1683,27 @@
     } finally { groupUi.busy = ''; rerender(); }
   }
 
-  // Mitglieder aus dem Cache bzw. vom Relay entpacken (ohne mich selbst)
-  async function setMembers(list) {
+  // Mitglieder aller Gruppen aus dem Cache entpacken (ohne mich selbst)
+  async function setMembers() {
     const next = {};
-    for (const [pk, m] of Object.entries(list)) {
-      if (pk === group.mePk) continue;
-      let sel = {};
-      try { sel = m.p ? await decodeP(m.p) : {}; } catch (e) { sel = {}; }
-      next[pk] = { name: m.name || L('Unbekannt', 'Unknown'), created_at: m.created_at, sel };
+    for (const g of gs.list) {
+      for (const [pk, m] of Object.entries(g.members || {})) {
+        if (pk === g.mePk) continue;
+        let sel = {};
+        try { sel = m.p ? await decodeP(m.p) : {}; } catch (e) { sel = {}; }
+        next[pk] = { name: m.name || L('Unbekannt', 'Unknown'), created_at: m.created_at, sel, gid: g.id };
+      }
     }
     members = next;
   }
-  // Wer aus der Gruppe (außer mir) hat diesen Talk gewählt?
+  // Wer aus den Gruppen (außer mir) hat diesen Talk gewählt?
   function othersFor(e) {
     return Object.entries(members).filter(([, m]) => m.sel[e.code])
       .map(([pk, m]) => ({ pk, name: m.name, w: winOf(e, m.sel[e.code]) }))
       .sort((a, b) => a.name.localeCompare(b.name, LANG));
   }
   function memberChips(e, size = 'sm') {
-    if (!group) return '';
+    if (!hasGroup()) return '';
     const list = othersFor(e);
     if (!list.length) return '';
     const cls = size === 'lg' ? 'h-6 px-2 text-xs' : 'h-4 min-w-4 px-1 text-[10px]';
@@ -1681,118 +1711,152 @@
   }
 
   // Name abfragen (Dialog mit Eingabefeld)
-  async function askName(title, text, initial) {
+  async function askName(title, text, initial, ph) {
     const c = await askChoice(title, `${esc(text)}
-      <input data-dlg-input maxlength="40" value="${esc(initial || '')}" placeholder="${L('z. B. Alex', 'e.g. Alex')}" class="${inputCls} mt-3" autocomplete="nickname">`,
+      <input data-dlg-input maxlength="40" value="${esc(initial || '')}" placeholder="${esc(ph || L('z. B. Alex', 'e.g. Alex'))}" class="${inputCls} mt-3" autocomplete="${ph ? 'off' : 'nickname'}">`,
       [{ id: 'ok', label: L('Weiter', 'Continue'), primary: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
     const name = (lastDialogValue || '').trim().slice(0, 40);
     return c === 'ok' && name ? name : null;
   }
-  // Eigener Schlüssel und Name – beim ersten Mal anlegen
-  async function ensureIdentity() {
-    if (group.meSk && group.name) return true;
-    const name = await askName(L('Wie heißt du?', 'What is your name?'), L('Die anderen sehen diesen Namen im Gesamtplan der Gruppe.', 'The others see this name in the group plan.'), group.name);
-    if (!name) return false;
-    if (!group.meSk) {
+  // Eigener Schlüssel und Name in dieser Gruppe. Ein schon bekannter Name wird
+  // ohne Nachfrage übernommen (ein Name für alle Gruppen).
+  async function ensureIdentity(g) {
+    if (!g.meSk) {
       const G = await groupLib();
       const me = await G.newKey();
-      group.meSk = me.skHex; group.mePk = me.pkHex;
+      g.meSk = me.skHex; g.mePk = me.pkHex;
     }
-    group.name = name;
-    saveGroup();
+    if (!g.name) g.name = myName();
+    if (!g.name) {
+      const name = await askName(L('Wie heißt du?', 'What is your name?'), L('Die anderen sehen diesen Namen im Gesamtplan der Gruppe.', 'The others see this name in the group plan.'), '');
+      if (!name) { saveGroups(); return false; }
+      g.name = name;
+    }
+    if (!gs.me.name) gs.me.name = g.name;
+    saveGroups();
     return true;
   }
-  async function joinGroup(skHex) {
-    if (group && group.skHex === skHex) return false;
-    if (group) {
-      const c = await askChoice(L('Gruppe wechseln?', 'Switch group?'), L('Der Link lädt dich in eine andere Gruppe ein. Deine bisherige Gruppe wird auf diesem Gerät vergessen – dein Plan dort bleibt auf den Relays.', 'The link invites you to another group. Your current group is forgotten on this device – your plan there stays on the relays.'),
-        [{ id: 'yes', label: L('Wechseln', 'Switch'), primary: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
-      if (!c) { save(); return false; }
+  // Einladungslink: Gruppe dazunehmen (die anderen Gruppen bleiben)
+  function joinGroup(sk, label) {
+    if (gs.list.some((g) => g.skHex === sk)) {
+      save();
+      toast(L('Du bist schon in dieser Gruppe', 'You are already in this group'));
+      return null;
     }
-    group = { skHex, base: 0, syncedKey: null, members: {} };
-    members = {};
-    saveGroup(); save();
-    return true;
+    const g = { id: newId(), skHex: sk, label: label || '', sharedKey: null, members: {} };
+    gs.list.push(g);
+    saveGroups(); save();
+    return g;
   }
-  // Geräte-Link geöffnet: Dieses Gerät wird zu „mir“ in der Gruppe.
+  // Geräte-Link geöffnet: Dieses Gerät wird zu „mir“ in allen Gruppen des Links.
   // Der Plan aus dem Link ist die Master-Version: Nach Bestätigung ersetzt er
   // den Plan auf diesem Gerät vollständig (kein Zusammenführen mit Altem).
   async function adoptDevice(dev) {
-    if (group && group.skHex === dev.g && group.meSk === dev.me) { save(); return false; }  // schon verbunden
+    if (dev.list.every((x) => gs.list.some((g) => g.skHex === x.g && g.meSk === x.me))) { save(); return false; }  // schon verbunden
     let master = null;
     try { master = dev.p ? await decodeP(dev.p) : null; } catch (e) { master = null; }
     const here = Object.keys(store.sel).length;
     const there = master ? Object.keys(master).length : null;
     const ts = (k) => `${k} talk${k === 1 ? '' : 's'}`;
-    const before = group ? L(`Dieses Gerät ist bisher ${group.name ? `als „${esc(group.name)}“` : 'in einer Gruppe'} angemeldet. `, `This device is currently signed in ${group.name ? `as “${esc(group.name)}”` : 'to a group'}. `) : '';
+    const nG = dev.list.length;
+    const before = hasGroup() ? L(`Dieses Gerät ist bisher ${myName() ? `als „${esc(myName())}“ ` : ''}in ${gs.list.length === 1 ? 'einer Gruppe' : `${gs.list.length} Gruppen`} angemeldet. `, `This device is currently signed in ${myName() ? `as “${esc(myName())}” ` : ''}to ${gs.list.length === 1 ? 'a group' : `${gs.list.length} groups`}. `) : '';
     const what = master
       ? L(`Der Plan auf diesem Gerät${here ? ` (${here} Talk${here === 1 ? '' : 's'})` : ''} wird durch die Master-Version vom anderen Gerät (${there} Talk${there === 1 ? '' : 's'}) <b>ersetzt</b>.`,
         `The plan on this device${here ? ` (${ts(here)})` : ''} is <b>replaced</b> by the master version from the other device (${ts(there)}).`)
       : L('Der Plan auf diesem Gerät wird durch deinen geteilten Plan <b>ersetzt</b>.', 'The plan on this device is <b>replaced</b> by your shared plan.');
     const c = await askChoice(L('Dieses Gerät verbinden?', 'Connect this device?'),
-      L(`${before}Du bist hier dann <b>${esc(dev.name || 'du')}</b> und bearbeitest denselben Plan wie auf deinem anderen Gerät. ${what}`, `${before}Here you will then be <b>${esc(dev.name || 'you')}</b> and edit the same plan as on your other device. ${what}`),
+      L(`${before}Du bist hier dann <b>${esc(dev.name || 'du')}</b> in ${nG === 1 ? 'deiner Gruppe' : `deinen ${nG} Gruppen`} und bearbeitest denselben Plan wie auf deinem anderen Gerät. ${what}`,
+        `${before}Here you will then be <b>${esc(dev.name || 'you')}</b> in your ${nG === 1 ? 'group' : `${nG} groups`} and edit the same plan as on your other device. ${what}`),
       [{ id: 'yes', label: L('Ersetzen und verbinden', 'Replace and connect'), primary: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
     if (!c) { save(); toast(L('Nicht verbunden – dein Plan hier bleibt unverändert', 'Not connected – your plan here stays unchanged')); return false; }
     if (master) { store.sel = master; withDur(); }
-    // Ausgangsstand = Master aus dem Link. Nur was danach in der Gruppe
+    // Ausgangsstand = Master aus dem Link. Nur was danach in einer Gruppe
     // gespeichert wurde (neuer als t), überschreibt ihn beim ersten Abgleich.
-    group = { skHex: dev.g, meSk: dev.me, mePk: null, name: dev.name || '', base: master ? dev.t : 0, baseP: master ? encodeSel(store.sel) : null, syncedKey: selKey(store.sel), members: {} };
-    members = {};
-    saveGroup(); save();
+    gs.me = { name: dev.name || gs.me.name, base: master ? dev.t : 0, baseP: master ? encodeSel(store.sel) : null, syncedKey: selKey(store.sel) };
+    for (const x of dev.list) {
+      const have = gs.list.find((g) => g.skHex === x.g);
+      if (have) Object.assign(have, { meSk: x.me, mePk: null, name: x.name, label: have.label || x.label, sharedKey: null, members: {} });
+      else gs.list.push({ id: newId(), skHex: x.g, label: x.label, meSk: x.me, mePk: null, name: x.name, sharedKey: null, members: {} });
+    }
+    await setMembers();
+    saveGroups(); save();
     return true;
   }
   async function afterDevice() {
     const G = await groupLib();
-    group.mePk = await G.keyFromSecret(group.meSk);
-    saveGroup();
-    await groupLoad(true);
-    const own = group.members && group.members[group.mePk];
-    if (own && own.name && !group.name) { group.name = own.name; saveGroup(); }
-    if (!group.name && !(await ensureIdentity())) return;
+    for (const g of gs.list) if (g.meSk && !g.mePk) g.mePk = await G.keyFromSecret(g.meSk);
+    saveGroups();
+    await loadAll(true);
+    for (const g of gs.list) {
+      const own = g.members && g.members[g.mePk];
+      if (!g.name && own && own.name) g.name = own.name;
+    }
+    if (!gs.me.name) gs.me.name = myName();
+    saveGroups();
+    const missing = gs.list.find((g) => g.meSk && !g.name);
+    if (missing && !(await ensureIdentity(missing))) return;
     render();
-    toast(L(`Verbunden: Du bist hier „${group.name}“ – dein Plan wird zwischen deinen Geräten abgeglichen`, `Connected: you are “${group.name}” here – your plan syncs between your devices`));
+    toast(L(`Verbunden: Du bist hier „${myName()}“ – dein Plan wird zwischen deinen Geräten abgeglichen`, `Connected: you are “${myName()}” here – your plan syncs between your devices`));
   }
 
-  // Nach dem Beitritt: Name festlegen, eigenen Plan zeigen, Gruppe laden
-  async function afterJoin() {
-    if (!(await ensureIdentity())) { toast(L('Ohne Namen kannst du die Pläne sehen, aber deinen nicht teilen', 'Without a name you can see the plans but not share yours'), 'warn'); await groupLoad(true); return; }
-    toast(L(`Willkommen in der Gruppe, ${group.name}!`, `Welcome to the group, ${group.name}!`));
-    await groupSave();
+  // Nach dem Beitritt: Name festlegen, eigenen Plan teilen, Gruppen laden
+  async function afterJoin(g) {
+    if (!(await ensureIdentity(g))) { toast(L('Ohne Namen kannst du die Pläne sehen, aber deinen nicht teilen', 'Without a name you can see the plans but not share yours'), 'warn'); await loadAll(true); return; }
+    toast(L(`Willkommen in „${gLabel(g)}“, ${g.name}!`, `Welcome to “${gLabel(g)}”, ${g.name}!`));
+    await shareAll();
   }
 
-  // Alle Pläne holen. Mein eigenes Event nur übernehmen, wenn es neuer ist
-  // (z. B. nach Speichern in einem anderen Tab) – nie fremde Pläne in meinen.
-  async function groupLoad(auto) {
-    let tookOwn = false;
+  // Alle Gruppen abfragen. Pro Gruppe: Mitglieder-Cache, Relay-Stand und mein
+  // eigenes Event darin (own). Eine nicht erreichbare Gruppe stört die anderen nicht.
+  async function fetchGroups(G) {
+    const res = await Promise.all(gs.list.map(async (g) => {
+      try { return { g, r: await G.fetchAll(g.skHex) }; }
+      catch (e) { return { g, err: (e && e.message) || String(e) }; }
+    }));
+    for (const x of res) {
+      const { g, r, err } = x;
+      if (err) { g.loadError = err; continue; }
+      g.loadError = '';
+      const cache = {};
+      r.members.forEach((m) => { cache[m.pubkey] = { name: m.data.name, p: m.data.p, created_at: m.created_at }; });
+      g.members = cache;
+      g.lastLoad = { answered: r.answered, total: r.total, at: Date.now(), count: r.members.length };
+      x.own = g.mePk ? r.members.find((m) => m.pubkey === g.mePk) || null : null;
+      // Was steht dort von mir? Fehlt mein Plan (z. B. Relay hat ihn verworfen), wird er neu geteilt.
+      if (x.own) { try { g.sharedKey = selKey(x.own.data.p ? await decodeP(x.own.data.p) : {}); } catch (e) { g.sharedKey = null; } }
+      else if (g.name && g.meSk && r.answered) g.sharedKey = null;
+    }
+    return res;
+  }
+  const newestOwn = (res) => res.reduce((best, x) => (x.own && (!best || x.own.created_at > best.created_at) ? x.own : best), null);
+
+  // Alle Pläne holen. Mein eigener Plan wird nur übernommen, wenn er in einer
+  // Gruppe neuer ist (z. B. vom anderen Gerät) – nie fremde Pläne in meinen.
+  async function loadAll(auto) {
+    if (!hasGroup()) return false;
     const G = await groupLib();
-    const res = await G.fetchAll(group.skHex);
-    const cache = {};
-    res.members.forEach((m) => { cache[m.pubkey] = { name: m.data.name, p: m.data.p, created_at: m.created_at }; });
-    group.members = cache;
-    group.lastLoad = { answered: res.answered, total: res.total, at: Date.now(), count: res.members.length };
-    saveGroup();
-    await setMembers(cache);
-    const own = res.members.find((m) => m.pubkey === group.mePk);
+    const res = await fetchGroups(G);
+    if (res.every((x) => x.err)) { saveGroups(); throw new Error(res[0].err); }
+    let tookOwn = false;
+    const own = newestOwn(res);
     // Eigenen Plan übernehmen, wenn er neuer ist – oder wenn hier gar nichts
     // gewählt ist (z. B. Browserdaten weg), dann als Wiederherstellung.
     const restore = own && own.data.p && !Object.keys(store.sel).length;
-    if (own && (own.created_at > (group.base || 0) || restore)) {
+    if (own && (own.created_at > (gs.me.base || 0) || restore)) {
       const remoteSel = own.data.p ? await decodeP(own.data.p) : {};
+      let take = true;
       if (selKey(remoteSel) !== selKey(store.sel)) {
-        // Nur jede Person ändert ihren eigenen Plan, Konflikte mit anderen gibt
-        // es nicht. Bei sich selbst (zweites Gerät): Ungespeicherte Änderungen
-        // hier behalten – beim automatischen Speichern werden beide Stände
-        // zusammengeführt (merge3), es geht nichts verloren.
-        if (groupDirty() && Object.keys(store.sel).length && !restore) return;
-        store.sel = remoteSel; withDur(); group.syncedKey = selKey(store.sel); save();
-        tookOwn = true;
-      } else group.syncedKey = selKey(store.sel);
-      group.base = own.created_at;
-      group.baseP = own.data.p || '';
-      saveGroup();
+        // Ungespeicherte Änderungen hier behalten – beim Teilen werden beide
+        // Stände zusammengeführt (merge3), es geht nichts verloren.
+        if (ownDirty() && Object.keys(store.sel).length && !restore) take = false;
+        else { store.sel = remoteSel; withDur(); save(); tookOwn = true; }
+      }
+      if (take) { gs.me.syncedKey = selKey(store.sel); gs.me.base = own.created_at; gs.me.baseP = own.data.p || ''; }
     }
+    saveGroups();
+    await setMembers();
     const others = Object.keys(members).length;
-    if (!auto) toast(L(`Gruppe aktualisiert: ${others} weitere Person${others === 1 ? '' : 'en'}`, `Group updated: ${others} other ${others === 1 ? 'person' : 'people'}`));
+    if (!auto) toast(L(`Aktualisiert: ${others} weitere Person${others === 1 ? '' : 'en'}`, `Updated: ${others} other ${others === 1 ? 'person' : 'people'}`));
     return tookOwn;
   }
   // Hintergrund-Abgleich: leise, ohne Ladeanzeige. Neu gezeichnet wird nur,
@@ -1800,25 +1864,30 @@
   const SYNC_MS = 60 * 1000;
   let syncing = false;
   async function groupSync() {
-    if (!group || syncing || groupUi.busy || groupUi.saving || !navigator.onLine || document.visibilityState !== 'visible') return;
+    if (!hasGroup() || syncing || groupUi.busy || groupUi.saving || !navigator.onLine || document.visibilityState !== 'visible') return;
     if ($('#dialog-root').innerHTML) return;
     syncing = true;
-    const before = JSON.parse(JSON.stringify(group.members || {}));
+    const before = {};
+    gs.list.forEach((g) => { before[g.id] = JSON.parse(JSON.stringify(g.members || {})); });
     try {
-      if (groupDirty() && group.name) await autoSave(true);
-      const mine = await groupLoad(true);   // nur true, wenn mein Plan von woanders kam
+      if (groupDirty()) await autoSave(true);
+      const mine = await loadAll(true);   // nur true, wenn mein Plan von woanders kam
       if (!groupDirty()) groupUi.error = '';
       const changes = [];
-      for (const [pk, m] of Object.entries(group.members || {})) {
-        if (pk === group.mePk) continue;
-        const old = before[pk];
-        if (!old) changes.push(L(`${m.name} ist der Gruppe beigetreten`, `${m.name} joined the group`));
-        else if (m.created_at > old.created_at) changes.push(L(`${m.name} hat den Plan aktualisiert`, `${m.name} updated their plan`));
+      let gone = false;
+      for (const g of gs.list) {
+        const old = before[g.id] || {};
+        const where = gs.list.length > 1 ? ` (${gLabel(g)})` : '';
+        for (const [pk, m] of Object.entries(g.members || {})) {
+          if (pk === g.mePk) continue;
+          if (!old[pk]) changes.push(L(`${m.name} ist beigetreten${where}`, `${m.name} joined${where}`));
+          else if (m.created_at > old[pk].created_at) changes.push(L(`${m.name} hat den Plan aktualisiert${where}`, `${m.name} updated their plan${where}`));
+        }
+        if (Object.keys(old).some((pk) => !(g.members || {})[pk])) gone = true;
       }
-      const gone = Object.keys(before).some((pk) => !(group.members || {})[pk]);
       if (changes.length || gone || mine) {
         rerender();
-        if (changes.length) toast(changes.length > 2 ? L(`${changes.length} Pläne in der Gruppe aktualisiert`, `${changes.length} plans in the group updated`) : changes.join(' · '));
+        if (changes.length) toast(changes.length > 2 ? L(`${changes.length} Pläne aktualisiert`, `${changes.length} plans updated`) : changes.join(' · '));
         if (mine) toast(L('Dein Plan wurde auf deinem anderen Gerät geändert – übernommen', 'Your plan was changed on your other device – applied'));
       } else renderSidebar();
     } catch (e) {
@@ -1827,48 +1896,62 @@
     } finally { syncing = false; }
   }
   function syncSoon(minAgeMs) {
-    const last = (group && group.lastLoad && group.lastLoad.at) || 0;
+    const last = Math.max(0, ...gs.list.map((g) => (g.lastLoad && g.lastLoad.at) || 0));
     if (Date.now() - last >= (minAgeMs || 0)) groupSync();
   }
 
-  // Eigenen Plan veröffentlichen. Andere Pläne bleiben unberührt.
-  // Kein Konflikt möglich: Das Event gehört nur mir. Die eigene ältere Fassung
-  // wird lediglich für einen eindeutig neueren Zeitstempel gelesen.
-  async function groupSave() {
-    if (!(await ensureIdentity())) return;
+  // Eigenen Plan in alle Gruppen veröffentlichen. Andere Pläne bleiben unberührt,
+  // und aus einer Gruppe Gelesenes wandert nie in eine andere.
+  // Kein Konflikt mit anderen möglich: Das Event gehört nur mir. Meine eigene
+  // neueste Fassung (aus irgendeiner Gruppe) wird für den Abgleich mit dem
+  // anderen Gerät und einen eindeutig neueren Zeitstempel gelesen.
+  async function shareAll() {
+    for (const g of gs.list) {
+      if ((!g.meSk || !g.name) && (myName() || g === gs.list[0])) { if (!(await ensureIdentity(g))) return; }
+    }
     const G = await groupLib();
-    const remote = await G.fetchAll(group.skHex);
-    const own = remote.members.find((m) => m.pubkey === group.mePk);
+    const res = await fetchGroups(G);
+    if (res.every((x) => x.err)) { saveGroups(); throw new Error(res[0].err); }
+    const own = newestOwn(res);
     // Auf einem anderen Gerät wurde inzwischen gespeichert: beide Änderungen
     // zusammenführen statt überschreiben.
     let merged = false;
     // (Ohne bekannten Ausgangsstand – ältere Fassung – gewinnt einfach dieser Stand.)
-    if (own && own.created_at > (group.base || 0) && group.baseP != null) {
+    if (own && own.created_at > (gs.me.base || 0) && gs.me.baseP != null) {
       const remoteSel = own.data.p ? await decodeP(own.data.p) : {};
-      const baseSel = group.baseP ? await decodeP(group.baseP) : {};
+      const baseSel = gs.me.baseP ? await decodeP(gs.me.baseP) : {};
       const next = merge3(baseSel, store.sel, remoteSel);
       if (selKey(next) !== selKey(store.sel)) { store.sel = next; withDur(); merged = true; }
     }
     const key = selKey(store.sel);
     const p = encodeSel(store.sel);
-    const res = await G.publish(group.skHex, group.meSk, { v: 2, name: group.name, p, savedAt: new Date().toISOString() },
-      Math.max(group.base || 0, own ? own.created_at : 0));
-    if (!res.ok) throw new Error(L('Kein Relay hat das Speichern bestätigt', 'No relay confirmed the save'));
-    group.base = res.created_at;
-    group.baseP = p;
-    group.syncedKey = key;
-    group.lastSave = { ok: res.ok, total: res.total, created_at: res.created_at, errors: res.errors };
-    // Mitglieder gleich mit aktualisieren
-    const cache = {};
-    remote.members.forEach((m) => { cache[m.pubkey] = { name: m.data.name, p: m.data.p, created_at: m.created_at }; });
-    cache[group.mePk] = { name: group.name, p, created_at: res.created_at };
-    group.members = cache;
-    group.lastLoad = { answered: remote.answered, total: remote.total, at: Date.now(), count: Object.keys(cache).length };
-    saveGroup();
-    await setMembers(cache);
+    const floor = Math.max(gs.me.base || 0, own ? own.created_at : 0);
+    const savedAt = new Date().toISOString();
+    const todo = res.filter((x) => !x.err && x.g.meSk && x.g.name && (x.g.needsShare || x.g.sharedKey !== key || !x.own));
+    const failed = [];
+    let newest = 0;
+    await Promise.all(todo.map(async ({ g }) => {
+      try {
+        // NUR der eigene Plan: Name in dieser Gruppe + eigene Auswahl
+        const pr = await G.publish(g.skHex, g.meSk, { v: 2, name: g.name, p, savedAt }, floor);
+        if (!pr.ok) throw new Error(L('Kein Relay hat das Speichern bestätigt', 'No relay confirmed the save'));
+        g.sharedKey = key; g.needsShare = false; g.saveError = '';
+        g.lastSave = { ok: pr.ok, total: pr.total, created_at: pr.created_at, errors: pr.errors };
+        g.members = Object.assign({}, g.members, { [g.mePk]: { name: g.name, p, created_at: pr.created_at } });
+        newest = Math.max(newest, pr.created_at);
+      } catch (e) {
+        g.saveError = (e && e.message) || String(e);
+        failed.push(`${gLabel(g)}: ${g.saveError}`);
+      }
+    }));
+    if (newest) { gs.me.base = newest; gs.me.baseP = p; gs.me.syncedKey = key; }
+    else if (!todo.length && own) { gs.me.base = Math.max(gs.me.base || 0, own.created_at); gs.me.baseP = own.data.p || ''; gs.me.syncedKey = key; }
+    saveGroups();
+    await setMembers();
+    if (merged) { save(); rerender(); toast(L('Änderungen von deinem anderen Gerät übernommen', 'Changes from your other device applied')); }
+    if (failed.length) throw new Error(failed.join(' · '));
     groupUi.error = '';
     groupUi.savedAt = Date.now();
-    if (merged) { save(); rerender(); toast(L('Änderungen von deinem anderen Gerät übernommen', 'Changes from your other device applied')); }
   }
   // Drei-Wege-Abgleich pro Talk: Ausgangsstand, meine Änderungen, Stand vom
   // anderen Gerät. Was ich hier geändert habe, gewinnt; alles andere kommt vom
@@ -1890,18 +1973,18 @@
   // ---- Automatisch teilen: kurz nach jeder Änderung, ohne Klick ----------
   let autoTimer = null;
   function scheduleAutoSave() {
-    if (typeof group === 'undefined' || !group || !group.name || !group.meSk) return;
+    if (!sharing()) return;
     clearTimeout(autoTimer);
     if (!groupDirty()) { paintSaveState(); return; }
     paintSaveState();
     autoTimer = setTimeout(() => autoSave(), 2500);
   }
   async function autoSave(fromSync) {
-    if (!group || !group.name || !groupDirty() || groupUi.saving) return;
+    if (!sharing() || !groupDirty() || groupUi.saving) return;
     if (!navigator.onLine) { paintSaveState(); return; }       // später, beim Online-Ereignis
     if (!fromSync && (syncing || groupUi.busy)) { autoTimer = setTimeout(() => autoSave(), 1500); return; }
     groupUi.saving = true; paintSaveState();
-    try { await groupSave(); }
+    try { await shareAll(); }
     catch (e) { groupUi.error = (e && e.message) || String(e); }   // leise; nächster Versuch im Minuten-Takt
     finally {
       groupUi.saving = false; paintSaveState();
@@ -1911,7 +1994,7 @@
   }
   // Dezente Anzeige des Teilen-Status (statt Meldung)
   function saveBadge() {
-    if (!group || !group.name) return '';
+    if (!sharing()) return '';
     const muted = 'text-slate-400 dark:text-slate-500';
     if (groupUi.saving) return `<span class="${muted}">${icon('refresh', 'size-3 inline animate-spin')} ${L('teilt …', 'sharing …')}</span>`;
     if (groupDirty()) {
@@ -1919,41 +2002,60 @@
         ? `<span class="text-amber-600 dark:text-amber-400" title="${esc(groupUi.error || 'offline')}">${L('nicht geteilt · neuer Versuch folgt', 'not shared · will retry')}</span>`
         : `<span class="${muted}">${L('teilt gleich …', 'sharing soon …')}</span>`;
     }
-    const at = groupUi.savedAt || (group.base ? group.base * 1000 : 0);
+    const at = groupUi.savedAt || (gs.me.base ? gs.me.base * 1000 : 0);
     return at ? `<span class="${muted}">${icon('check', 'size-3 inline')} ${L('geteilt', 'shared')} ${fTime.format(at)}</span>` : '';
   }
   function paintSaveState() {
-    if (typeof group === 'undefined' || !data) return;
+    if (!data) return;
     document.querySelectorAll('[data-save-badge]').forEach((el) => { el.innerHTML = saveBadge(); });
-    document.querySelectorAll('[data-group-dot]').forEach((dot) => { dot.outerHTML = groupDot(); });
+    document.querySelectorAll('[data-group-dot]').forEach((dot) => { dot.outerHTML = groupDot(gById(dot.dataset.gid)); });
   }
   async function groupCreate() {
-    const name = await askName(L('Gruppe erstellen', 'Create group'), L('Wie heißt du? Die anderen sehen diesen Namen im Gesamtplan.', 'What is your name? The others see this name in the group plan.'), '');
-    if (!name) return;
+    const label = await askName(L('Gruppe erstellen', 'Create group'), L('Wie soll die Gruppe heißen? Der Name steckt im Einladungslink.', 'What should the group be called? The name is part of the invite link.'), '', L('z. B. Hackspace', 'e.g. Hackspace'));
+    if (!label) return;
     const G = await groupLib();
-    const g = await G.newKey();
-    const me = await G.newKey();
-    group = { skHex: g.skHex, meSk: me.skHex, mePk: me.pkHex, name, base: 0, syncedKey: null, members: {} };
-    members = {};
-    saveGroup(); save();
-    try { await groupSave(); } catch (e) { toast(L('Gruppe erstellt, Speichern klappte noch nicht: ', 'Group created, saving did not work yet: ') + e.message, 'warn'); }
-    await showInvite(true);
+    const k = await G.newKey();
+    const g = { id: newId(), skHex: k.skHex, label, sharedKey: null, members: {} };
+    gs.list.push(g);
+    saveGroups();
+    if (!(await ensureIdentity(g))) { render(); return; }
+    save(); render();
+    try { await shareAll(); } catch (e) { toast(L('Gruppe erstellt, Teilen klappte noch nicht: ', 'Group created, sharing did not work yet: ') + e.message, 'warn'); }
+    await showInvite(g, true);
   }
-  async function renameMe() {
-    const name = await askName(L('Name ändern', 'Change name'), L('So sehen dich die anderen im Gesamtplan.', 'This is how the others see you in the group plan.'), group.name);
-    if (!name || name === group.name) return;
-    group.name = name; saveGroup();
-    await runGroup('save', groupSave);
+  // Welche Gruppe? Bei nur einer gar nicht erst fragen.
+  async function pickGroup(title) {
+    if (gs.list.length < 2) return gs.list[0] || null;
+    const c = await askChoice(title, L('Welche Gruppe?', 'Which group?'),
+      gs.list.map((g, i) => ({ id: g.id, label: gLabel(g), primary: i === 0 })).concat([{ id: null, label: L('Abbrechen', 'Cancel') }]));
+    return c ? gById(c) : null;
   }
-  async function showInvite(fresh) {
-    const url = inviteUrl();
-    const c = await askChoice(fresh ? L('Gruppe erstellt', 'Group created') : L('Zur Gruppe einladen', 'Invite to the group'),
-      `${L('Schicke diesen Link an deine Gruppe. Wer ihn öffnet, gibt sich einen Namen und teilt dann seinen eigenen Plan. Jede Person kann nur ihren eigenen Plan ändern – aber alle mit dem Link können alle Pläne lesen.', 'Send this link to your group. Whoever opens it picks a name and then shares their own plan. Each person can only change their own plan – but everyone with the link can read all plans.')}
+  async function renameMe(g) {
+    if (!g) return;
+    const name = await askName(L('Eigenen Namen ändern', 'Change your name'), gs.list.length > 1
+      ? L(`So sehen dich die anderen in „${gLabel(g)}“.`, `This is how the others see you in “${gLabel(g)}”.`)
+      : L('So sehen dich die anderen im Gesamtplan.', 'This is how the others see you in the group plan.'), g.name);
+    if (!name || name === g.name) return;
+    if (gs.list.length === 1 || gs.me.name === g.name) gs.me.name = name;
+    g.name = name; g.needsShare = true; saveGroups();
+    await runGroup('save', shareAll);
+  }
+  async function renameGroup(g) {
+    if (!g) return;
+    const label = await askName(L('Gruppe umbenennen', 'Rename group'), L('Nur auf diesem Gerät. Neue Einladungen tragen den neuen Namen.', 'Only on this device. New invites carry the new name.'), g.label, L('z. B. Hackspace', 'e.g. Hackspace'));
+    if (!label || label === g.label) return;
+    g.label = label; saveGroups(); render();
+  }
+  async function showInvite(g, fresh) {
+    if (!g) return;
+    const url = inviteUrl(g);
+    const c = await askChoice(fresh ? L(`Gruppe „${gLabel(g)}“ erstellt`, `Group “${gLabel(g)}” created`) : L(`Zu „${gLabel(g)}“ einladen`, `Invite to “${gLabel(g)}”`),
+      `${L('Schicke diesen Link an deine Gruppe. Wer ihn öffnet, gibt sich einen Namen und teilt dann seinen eigenen Plan. Jede Person kann nur ihren eigenen Plan ändern – aber alle mit dem Link können alle Pläne dieser Gruppe lesen.', 'Send this link to your group. Whoever opens it picks a name and then shares their own plan. Each person can only change their own plan – but everyone with the link can read all plans of this group.')}
        <input readonly value="${esc(url)}" class="${inputCls} mt-3 font-mono text-xs" onclick="this.select()">`,
       [{ id: 'copy', label: L('Link kopieren', 'Copy link'), primary: true }, { id: null, label: L('Fertig', 'Done') }]);
     if (c !== 'copy') return;
     if (navigator.share && matchMedia('(pointer: coarse)').matches) {
-      try { await navigator.share({ title: L('Einladung: Fahrplan-Gruppe', 'Invite: schedule group'), url }); return; } catch (e) { /* abgebrochen */ }
+      try { await navigator.share({ title: L(`Einladung: ${gLabel(g)}`, `Invite: ${gLabel(g)}`), url }); return; } catch (e) { /* abgebrochen */ }
     }
     try { await navigator.clipboard.writeText(url); toast(L('Einladungslink kopiert', 'Invite link copied')); } catch (e) { toast(L('Kopieren nicht möglich – bitte markieren und kopieren', 'Copying not possible – please select and copy'), 'warn'); }
   }
@@ -1967,105 +2069,160 @@
     } catch (e) { return ''; }   // offline: dann eben nur der Link
   }
   async function showDevice() {
-    if (!(await ensureIdentity())) return;
+    if (!hasGroup()) return;
+    for (const g of gs.list) if (!(g.meSk && g.name) && !(await ensureIdentity(g))) return;
     const url = deviceUrl();
     const svg = await qrSvg(url);
+    const nG = gs.list.length;
+    const name = esc(myName());
     const c = await askChoice(L('Auf dein Smartphone mitnehmen', 'Take it to your phone'),
       `<p class="rounded-lg bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">${icon('alert', 'size-3.5 inline')} ${L('Nur an dich selbst schicken – wer diesen Link hat, kann deinen Plan ändern. Für andere gibt es „Einladen“.', 'Only send this to yourself – anyone with this link can change your plan. For others there is “Invite”.')}</p>
        ${svg ? `<div class="mx-auto my-2 w-40 rounded-lg bg-white p-2 sm:w-52 [&_svg]:h-auto [&_svg]:w-full">${svg}</div><p class="text-center text-xs text-slate-500">${L('Mit der Handy-Kamera scannen', 'Scan with your phone camera')}</p>` : ''}
-       <p class="mt-2">${L(`Öffne diesen Link auf deinem anderen Gerät. Dort bist du dann ebenfalls <b>${esc(group.name)}</b> und bearbeitest denselben Plan. Dein jetziger Plan ist die <b>Master-Version</b>: Nach einer Bestätigung ersetzt er den Plan auf dem anderen Gerät. Danach werden Änderungen automatisch abgeglichen.`, `Open this link on your other device. There you are also <b>${esc(group.name)}</b> and edit the same plan. Your current plan is the <b>master version</b>: after you confirm, it replaces the plan on the other device. After that, changes sync automatically.`)}</p>
+       <p class="mt-2">${L(`Öffne diesen Link auf deinem anderen Gerät. Dort bist du dann ebenfalls <b>${name}</b> in ${nG === 1 ? 'deiner Gruppe' : `allen ${nG} Gruppen`} und bearbeitest denselben Plan. Dein jetziger Plan ist die <b>Master-Version</b>: Nach einer Bestätigung ersetzt er den Plan auf dem anderen Gerät. Danach werden Änderungen automatisch abgeglichen.`, `Open this link on your other device. There you are also <b>${name}</b> in ${nG === 1 ? 'your group' : `all ${nG} groups`} and edit the same plan. Your current plan is the <b>master version</b>: after you confirm, it replaces the plan on the other device. After that, changes sync automatically.`)}</p>
        <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">${L('Home-Bildschirm-App auf diesem iPhone? Sie hat einen eigenen Speicher: Link kopieren und in der App unter <b>Link einfügen</b> einsetzen.', 'Home screen app on this iPhone? It has its own storage: copy the link and paste it in the app under <b>Paste link</b>.')}</p>
        <input readonly value="${esc(url)}" class="${inputCls} mt-3 font-mono text-xs" onclick="this.select()">`,
       [{ id: 'copy', label: navigator.share && matchMedia('(pointer: coarse)').matches ? L('Link senden', 'Send link') : L('Link kopieren', 'Copy link'), primary: true }, { id: null, label: L('Fertig', 'Done') }]);
     if (c !== 'copy') return;
     if (navigator.share && matchMedia('(pointer: coarse)').matches) {
-      try { await navigator.share({ title: L(`Mein Fahrplan (${group.name})`, `My schedule (${group.name})`), url }); return; } catch (e) { /* abgebrochen */ }
+      try { await navigator.share({ title: L(`Mein Fahrplan (${myName()})`, `My schedule (${myName()})`), url }); return; } catch (e) { /* abgebrochen */ }
     }
     try { await navigator.clipboard.writeText(url); toast(L('Geräte-Link kopiert – nur für dich', 'Device link copied – just for you')); } catch (e) { toast(L('Kopieren nicht möglich – bitte markieren und kopieren', 'Copying not possible – please select and copy'), 'warn'); }
   }
-  async function leaveGroup() {
-    const c = await askChoice(L('Gruppe verlassen?', 'Leave group?'), L('Gruppenschlüssel und dein Gruppen-Name werden auf diesem Gerät gelöscht. Deine Auswahl bleibt hier, dein zuletzt gespeicherter Plan bleibt für die anderen sichtbar.', 'The group key and your group name are deleted on this device. Your selection stays here; your last saved plan stays visible to the others.'),
+  async function leaveGroup(g) {
+    if (!g) return;
+    const c = await askChoice(L(`„${gLabel(g)}“ verlassen?`, `Leave “${gLabel(g)}”?`), L('Gruppenschlüssel und dein Schlüssel für diese Gruppe werden auf diesem Gerät gelöscht. Deine Auswahl und deine anderen Gruppen bleiben. Dein zuletzt geteilter Plan bleibt für diese Gruppe sichtbar.', 'The group key and your key for this group are deleted on this device. Your selection and your other groups stay. Your last shared plan stays visible to this group.'),
       [{ id: 'yes', label: L('Verlassen', 'Leave'), danger: true }, { id: null, label: L('Abbrechen', 'Cancel') }]);
     if (!c) return;
-    group = null; members = {}; saveGroup(); save();
-    if (route.view === 'gruppe') go({ view: 'mein' }); else render();
-    toast(L('Gruppe verlassen', 'Left the group'));
+    gs.list = gs.list.filter((x) => x !== g);
+    if (gpScope === g.id) gpScope = 'all';
+    sideGOpen.delete(g.id);
+    saveGroups(); await setMembers(); save();
+    if (route.view === 'gruppe' && !hasGroup()) go({ view: 'mein' }); else render();
+    toast(L(`„${gLabel(g)}“ verlassen`, `Left “${gLabel(g)}”`));
   }
-  function groupStatus() {
-    if (!group) return '';
+  function groupStatus(g) {
+    if (!g) return '';
     const parts = [];
-    if (group.name) parts.push(L(`Du bist ${group.name}`, `You are ${group.name}`));
-    parts.push(group.base ? L(`dein Plan vom ${fStampSec.format(group.base * 1000)}`, `your plan from ${fStampSec.format(group.base * 1000)}`) : L('dein Plan noch nicht gespeichert', 'your plan not saved yet'));
-    if (group.lastSave && group.lastSave.created_at === group.base) parts.push(L(`auf ${group.lastSave.ok}/${group.lastSave.total} Relays`, `on ${group.lastSave.ok}/${group.lastSave.total} relays`));
-    else if (group.lastLoad) parts.push(L(`${group.lastLoad.answered}/${group.lastLoad.total} Relays erreicht`, `${group.lastLoad.answered}/${group.lastLoad.total} relays reached`));
-    if (group.lastLoad && group.lastLoad.at) parts.push(L(`abgeglichen ${fTime.format(group.lastLoad.at)}`, `synced ${fTime.format(group.lastLoad.at)}`));
+    if (g.name) parts.push(L(`Du bist ${g.name}`, `You are ${g.name}`));
+    const mine = g.members && g.mePk && g.members[g.mePk];
+    const at = mine ? mine.created_at : 0;
+    parts.push(at ? L(`dein Plan vom ${fStampSec.format(at * 1000)}`, `your plan from ${fStampSec.format(at * 1000)}`) : L('dein Plan noch nicht geteilt', 'your plan not shared yet'));
+    if (g.lastSave && g.lastSave.created_at === at) parts.push(L(`auf ${g.lastSave.ok}/${g.lastSave.total} Relays`, `on ${g.lastSave.ok}/${g.lastSave.total} relays`));
+    else if (g.lastLoad) parts.push(L(`${g.lastLoad.answered}/${g.lastLoad.total} Relays erreicht`, `${g.lastLoad.answered}/${g.lastLoad.total} relays reached`));
+    if (g.lastLoad && g.lastLoad.at) parts.push(L(`abgeglichen ${fTime.format(g.lastLoad.at)}`, `synced ${fTime.format(g.lastLoad.at)}`));
+    const n = Object.keys(g.members || {}).filter((pk) => pk !== g.mePk).length;
+    parts.push(L(`${n} weitere Person${n === 1 ? '' : 'en'}`, `${n} other ${n === 1 ? 'person' : 'people'}`));
     return parts.join(' · ');
   }
-  function groupButtons(compact) {
-    const b = groupUi.busy;
-    const cls = compact ? sideItem : `${btnSoft} py-1.5`;
-    if (!group) {
-      return `<button type="button" data-action="group-create" ${b ? 'disabled' : ''} class="${compact ? cls : `${btnPrimary} py-1.5`}">${icon('users', 'size-4')}${b === 'create' ? L('Wird erstellt …', 'Creating …') : L('Gruppe erstellen', 'Create group')}</button>
-        <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${cls}">${icon('download', 'size-4')}${L('Gruppe beitreten', 'Join group')}</button>`;
-    }
-    if (compact) {
-      return `
-      ${groupDirty() || groupUi.error ? `<button type="button" data-action="group-save" ${b || groupUi.saving ? 'disabled' : ''} class="${cls}">${icon('upload', 'size-4')}${L('Jetzt teilen', 'Share now')}</button>` : ''}
-      <button type="button" data-action="group-invite" class="${cls}">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
-      <button type="button" data-action="group-device" class="${cls}">${icon('phone', 'size-4')}${L('Aufs Handy', 'To phone')}</button>
-      <details data-side-gadv class="group/ga" ${sideGAdvOpen ? 'open' : ''}>
-        <summary class="${cls} cursor-pointer list-none [&::-webkit-details-marker]:hidden">${icon('gear', 'size-4')}<span class="flex-1">${L('Erweitert', 'Advanced')}</span><span class="text-slate-400 transition-transform group-open/ga:rotate-180">${icon('chevron', 'size-4')}</span></summary>
-        <div class="ml-[1.4rem] mt-0.5 space-y-0.5 border-l border-slate-200 pl-2 dark:border-ink-800">
-          <button type="button" data-action="group-load" ${b ? 'disabled' : ''} class="${cls}">${icon('refresh', 'size-4')}${b === 'load' ? L('Lädt …', 'Loading …') : L('Aktualisieren', 'Refresh')}</button>
-          <button type="button" data-action="group-rename" class="${cls}">${icon('edit', 'size-4')}${L('Eigenen Namen ändern', 'Change your name')}</button>
-          <button type="button" data-action="group-leave" class="${cls}">${icon('door', 'size-4')}${L('Gruppe verlassen', 'Leave group')}</button>
-        </div>
-      </details>`;
-    }
-    return `
-      <button type="button" data-action="group-load" ${b ? 'disabled' : ''} class="${cls}">${icon('refresh', 'size-4')}${b === 'load' ? L('Lädt …', 'Loading …') : L('Aktualisieren', 'Refresh')}</button>
-      ${groupDirty() || groupUi.error ? `<button type="button" data-action="group-save" ${b || groupUi.saving ? 'disabled' : ''} class="${compact ? cls : `${btnGhost} py-1.5`}">${icon('upload', 'size-4')}${L('Jetzt teilen', 'Share now')}</button>` : ''}
-      <button type="button" data-action="group-invite" class="${cls}">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
-      <button type="button" data-action="group-device" class="${cls}">${icon('phone', 'size-4')}${L('Aufs Handy', 'To phone')}</button>
-      <button type="button" data-action="group-rename" class="${compact ? cls : `${btnGhost} py-1.5`}">${icon('edit', 'size-4')}${compact ? L('Name ändern', 'Change name') : L('Name', 'Name')}</button>
-      <button type="button" data-action="group-leave" class="${compact ? cls : `${btnGhost} py-1.5`} text-slate-500">${icon('door', 'size-4')}${L('Verlassen', 'Leave')}</button>`;
-  }
-  // Zustand der Gruppe: 0 Relays (oder offline, Speichern fehlgeschlagen) = Fehler,
-  // 1 Relay = Warnung, sonst online
-  function groupHealth() {
-    if (!group) return null;
+  // Zustand einer Gruppe: 0 Relays, offline oder Teilen fehlgeschlagen = Fehler,
+  // 1 Relay = Warnung, sonst online. Ohne g: der schlechteste Zustand aller Gruppen.
+  function gHealth(g) {
     const err = (why) => ({ level: 'error', label: L('Fehler', 'Error'), why });
     if (!navigator.onLine) return err(L('Offline – kein Abgleich', 'Offline – no sync'));
-    if (groupUi.error && groupDirty()) return err(groupUi.error);
-    const n = group.lastLoad ? group.lastLoad.answered : null;
+    if (g.loadError) return err(g.loadError);
+    if (g.saveError && gDirty(g)) return err(g.saveError);
+    const n = g.lastLoad ? g.lastLoad.answered : null;
     if (n === 0) return err(L('Kein Relay erreichbar', 'No relay reachable'));
     if (n === 1) return { level: 'warn', label: L('Warnung', 'Warning'), why: L('Nur 1 Relay erreicht', 'Only 1 relay reached') };
     return { level: 'ok', label: 'Online', why: '' };
   }
+  function groupHealth(g) {
+    if (g) return gHealth(g);
+    if (!hasGroup()) return null;
+    const hs = gs.list.map(gHealth);
+    if (groupUi.error && groupDirty()) hs.unshift({ level: 'error', label: L('Fehler', 'Error'), why: groupUi.error });
+    return hs.find((h) => h.level === 'error') || hs.find((h) => h.level === 'warn') || hs[0];
+  }
   const HEALTH_DOT = { ok: 'bg-emerald-500', warn: 'bg-amber-500', error: 'bg-red-500' };
   const HEALTH_TEXT = { ok: 'text-emerald-600 dark:text-emerald-400', warn: 'text-amber-600 dark:text-amber-400', error: 'text-red-600 dark:text-red-400' };
-  function groupDot() {
-    const h = groupHealth();
+  function groupDot(g) {
+    const h = groupHealth(g);
     if (!h) return '';
-    return `<span data-group-dot class="inline-block size-2 shrink-0 rounded-full ${HEALTH_DOT[h.level]}" title="${esc(h.why || h.label)}"></span>`;
+    return `<span data-group-dot ${g ? `data-gid="${esc(g.id)}"` : ''} class="inline-block size-2 shrink-0 rounded-full ${HEALTH_DOT[h.level]}" title="${esc(h.why || h.label)}"></span>`;
+  }
+  // Gruppen im Seitenmenü: pro Gruppe eine einklappbare Zeile mit Zustand
+  const sideGOpen = new Set();
+  document.addEventListener('toggle', (ev) => {
+    const d = ev.target;
+    if (d.matches && d.matches('details[data-side-gid]')) d.open ? sideGOpen.add(d.dataset.sideGid) : sideGOpen.delete(d.dataset.sideGid);
+  }, true);
+  function sideGroups() {
+    const b = groupUi.busy;
+    const head = `<span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">${gs.list.length > 1 ? L('Gruppen', 'Groups') : L('Gruppe', 'Group')}</span>`;
+    const rows = gs.list.map((g) => {
+      const h = gHealth(g);
+      return `<details data-side-gid="${esc(g.id)}" class="group/sg" ${sideGOpen.has(g.id) ? 'open' : ''}>
+        <summary class="${sideItem} cursor-pointer list-none [&::-webkit-details-marker]:hidden">${icon('users', 'size-4')}
+          <span class="min-w-0 flex-1 truncate">${esc(gLabel(g))}</span>
+          ${groupDot(g)}<span class="text-xs font-medium ${HEALTH_TEXT[h.level]}">${esc(h.label)}</span>
+          <span class="text-slate-400 transition-transform group-open/sg:rotate-180">${icon('chevron', 'size-4')}</span>
+        </summary>
+        <div class="ml-[1.4rem] mt-0.5 space-y-0.5 border-l border-slate-200 pl-2 dark:border-ink-800">
+          <div class="px-3 pt-0.5 pb-1 text-xs text-slate-500 dark:text-slate-400">
+            ${h.why ? `<div class="mb-0.5 font-medium ${HEALTH_TEXT[h.level]}">${esc(h.why)}</div>` : ''}${esc(groupStatus(g))}
+          </div>
+          <button type="button" data-action="group-invite" data-gid="${esc(g.id)}" class="${sideItem}">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
+          <button type="button" data-action="group-rename" data-gid="${esc(g.id)}" class="${sideItem}">${icon('edit', 'size-4')}${L('Eigenen Namen ändern', 'Change your name')}</button>
+          <button type="button" data-action="group-label" data-gid="${esc(g.id)}" class="${sideItem}">${icon('edit', 'size-4')}${L('Gruppe umbenennen', 'Rename group')}</button>
+          <button type="button" data-action="group-leave" data-gid="${esc(g.id)}" class="${sideItem}">${icon('door', 'size-4')}${L('Gruppe verlassen', 'Leave group')}</button>
+        </div>
+      </details>`;
+    }).join('');
+    return `
+      <div class="mt-5 flex items-center gap-2 px-3">${head}${hasGroup() ? groupDot() : ''}
+        ${hasGroup() ? `<span data-save-badge class="min-w-0 truncate text-[11px]">${saveBadge()}</span>
+        <button type="button" data-action="group-load" ${b ? 'disabled' : ''} title="${L('Alle Gruppen aktualisieren', 'Refresh all groups')}" aria-label="${L('Aktualisieren', 'Refresh')}"
+          class="ml-auto rounded-md p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-900 disabled:opacity-50 dark:hover:bg-ink-850 dark:hover:text-slate-100">${icon('refresh', `size-4 ${b === 'load' ? 'animate-spin' : ''}`)}</button>` : ''}
+      </div>
+      <div class="mt-1 space-y-0.5">
+        ${rows}
+        ${groupDirty() && groupUi.error ? `<button type="button" data-action="group-save" ${b || groupUi.saving ? 'disabled' : ''} class="${sideItem}">${icon('upload', 'size-4')}${L('Jetzt teilen', 'Share now')}</button>` : ''}
+        ${hasGroup() ? `<button type="button" data-action="group-device" class="${sideItem}">${icon('phone', 'size-4')}${L('Aufs Handy', 'To phone')}</button>` : ''}
+        <button type="button" data-action="group-create" ${b ? 'disabled' : ''} class="${sideItem}">${icon('users', 'size-4')}${b === 'create' ? L('Wird erstellt …', 'Creating …') : hasGroup() ? L('Neue Gruppe', 'New group') : L('Gruppe erstellen', 'Create group')}</button>
+        <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${sideItem}">${icon('download', 'size-4')}${L('Gruppe beitreten', 'Join group')}</button>
+      </div>`;
+  }
+  // Knöpfe der Gruppen-Karte („Mein Fahrplan“, leerer Gesamtplan)
+  function groupButtons() {
+    const b = groupUi.busy;
+    const cls = `${btnSoft} py-1.5`;
+    if (!hasGroup()) {
+      return `<button type="button" data-action="group-create" ${b ? 'disabled' : ''} class="${btnPrimary} py-1.5">${icon('users', 'size-4')}${b === 'create' ? L('Wird erstellt …', 'Creating …') : L('Gruppe erstellen', 'Create group')}</button>
+        <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${cls}">${icon('download', 'size-4')}${L('Gruppe beitreten', 'Join group')}</button>`;
+    }
+    return `
+      <button type="button" data-action="group-load" ${b ? 'disabled' : ''} class="${cls}">${icon('refresh', 'size-4')}${b === 'load' ? L('Lädt …', 'Loading …') : L('Aktualisieren', 'Refresh')}</button>
+      ${groupDirty() && groupUi.error ? `<button type="button" data-action="group-save" ${b || groupUi.saving ? 'disabled' : ''} class="${btnGhost} py-1.5">${icon('upload', 'size-4')}${L('Jetzt teilen', 'Share now')}</button>` : ''}
+      <button type="button" data-action="group-invite" class="${cls}">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
+      <button type="button" data-action="group-device" class="${cls}">${icon('phone', 'size-4')}${L('Aufs Handy', 'To phone')}</button>
+      <button type="button" data-action="group-create" ${b ? 'disabled' : ''} class="${btnGhost} py-1.5">${icon('users', 'size-4')}${L('Neue Gruppe', 'New group')}</button>
+      <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${btnGhost} py-1.5">${icon('download', 'size-4')}${L('Beitreten', 'Join')}</button>`;
   }
   // Gruppen-Karte. compact: in „Mein Fahrplan“ als schmale, aufklappbare Zeile
   let groupCardOpen = false;
   function renderGroupCard(compact = false) {
-    const errs = group && group.lastSave && group.lastSave.created_at === group.base && group.lastSave.errors && group.lastSave.errors.length ? group.lastSave.errors : [];
     const n = Object.keys(members).length;
-    const details = group ? `
-              <div class="text-slate-600 dark:text-slate-400">${esc(groupStatus())}</div>
-              ${errs.length ? `<div class="mt-1 text-xs text-amber-600 dark:text-amber-400" title="${esc(errs.join('\n'))}">${errs.length} Relay${errs.length > 1 ? 's' : ''} ${L('nicht erreicht', 'not reached')}</div>` : ''}`
-      : `<div class="text-slate-600 dark:text-slate-400">${L('Jede Person gibt sich einen Namen und teilt ihren eigenen Plan, verschlüsselt über Nostr. Im Gesamtplan seht ihr, wer wann wo ist.', 'Each person picks a name and shares their own plan, encrypted via Nostr. The group plan shows who is where and when.')}</div>`;
-    const buttons = `<div class="no-print mt-2 flex flex-wrap gap-1.5">${groupButtons(false)}</div>`;
+    const title = gs.list.length > 1 ? L(`${gs.list.length} Gruppen`, `${gs.list.length} groups`) : hasGroup() ? esc(gLabel(gs.list[0])) : '';
+    const details = hasGroup()
+      ? `<ul class="space-y-1.5">${gs.list.map((g) => {
+          const h = gHealth(g);
+          const errs = g.lastSave && g.lastSave.errors && g.lastSave.errors.length && g.members && g.members[g.mePk] && g.lastSave.created_at === g.members[g.mePk].created_at ? g.lastSave.errors : [];
+          return `<li>
+            <div class="flex items-center gap-1.5 font-medium">${groupDot(g)}${esc(gLabel(g))}<span class="text-xs font-normal ${HEALTH_TEXT[h.level]}">${esc(h.label)}</span></div>
+            <div class="text-xs text-slate-600 dark:text-slate-400">${h.why ? `<span class="${HEALTH_TEXT[h.level]}">${esc(h.why)}</span> · ` : ''}${esc(groupStatus(g))}</div>
+            ${errs.length ? `<div class="text-xs text-amber-600 dark:text-amber-400" title="${esc(errs.join('\n'))}">${errs.length} Relay${errs.length > 1 ? 's' : ''} ${L('nicht erreicht', 'not reached')}</div>` : ''}
+          </li>`;
+        }).join('')}</ul>`
+      : `<div class="text-slate-600 dark:text-slate-400">${L('Jede Person gibt sich einen Namen und teilt ihren eigenen Plan, verschlüsselt über Nostr. Im Gesamtplan seht ihr, wer wann wo ist. Du kannst in mehreren Gruppen sein.', 'Each person picks a name and shares their own plan, encrypted via Nostr. The group plan shows who is where and when. You can be in several groups.')}</div>`;
+    const buttons = `<div class="no-print mt-2 flex flex-wrap gap-1.5">${groupButtons()}</div>`;
     const badge = `<span class="grid size-7 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300">${icon('users', 'size-4')}</span>`;
+    const people = `<span class="text-xs font-normal text-slate-500 dark:text-slate-400">${n + 1} ${n ? L('Personen', 'people') : L('Person', 'person')}</span>`;
 
     if (compact) {
-      const head = group
+      const head = hasGroup()
         ? `<span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-             <span class="inline-flex items-center gap-1.5 font-semibold">${groupDot()}${L('Gruppe', 'Group')}</span>
-             <span class="text-xs text-slate-500 dark:text-slate-400">${n + 1} ${n ? L('Personen', 'people') : L('Person', 'person')}</span>
+             <span class="inline-flex min-w-0 items-center gap-1.5 font-semibold">${groupDot()}<span class="truncate">${title}</span></span>
+             ${people}
              <span data-save-badge class="text-xs">${saveBadge()}</span>
            </span>
            <a href="${hashFor({ view: 'gruppe', day: route.day })}" class="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-violet-600 hover:bg-violet-50 dark:text-violet-300 dark:hover:bg-violet-500/10">${L('Gesamtplan', 'Group plan')}</a>`
@@ -2084,9 +2241,8 @@
         <div class="flex items-start gap-3">
           ${badge}
           <div class="min-w-0 flex-1 text-sm">
-            ${group ? `
-              <div class="flex flex-wrap items-center gap-2 font-semibold">${groupDot()}${L('Gruppe', 'Group')}
-                <span class="text-xs font-normal text-slate-500">${n + 1} ${n ? L('Personen', 'people') : L('Person', 'person')}</span>
+            ${hasGroup() ? `
+              <div class="mb-1 flex flex-wrap items-center gap-2 font-semibold">${groupDot()}${title}${people}
                 <span data-save-badge class="text-xs font-normal">${saveBadge()}</span></div>` : `<div class="font-semibold">${L('Mit einer Gruppe planen', 'Plan with a group')}</div>`}
             ${details}${buttons}
           </div>
@@ -2099,15 +2255,19 @@
   // ---------------------------------------------------------------- Gesamtplan
   const gpOpen = new Set();   // aufgeklappte Personen in „Wer ist wo“
   const gpAll = new Set();    // … davon mit allen weiteren Talks statt nur zwei
+  let gpScope = 'all';        // welche Gruppe im Gesamtplan: 'all' oder die id einer Gruppe
   function renderGroupView() {
-    if (!group) {
+    if (!hasGroup()) {
       $('#view').innerHTML = `<div class="mx-auto max-w-3xl px-3 py-4 pb-24 sm:px-5 lg:py-6"><h1 class="text-2xl font-bold">${L('Gesamtplan', 'Group plan')}</h1>${renderGroupCard()}</div>`;
       return;
     }
     const t = now();
     // Personen: ich (mit lokaler, auch ungespeicherter Auswahl) + die anderen
-    const people = [{ pk: group.mePk || 'me', name: group.name || L('Du', 'You'), me: true, sel: store.sel, created_at: group.base }]
-      .concat(Object.entries(members).map(([pk, m]) => ({ pk, name: m.name, sel: m.sel, created_at: m.created_at }))
+    if (gpScope !== 'all' && !gById(gpScope)) gpScope = 'all';
+    const scopeG = gpScope === 'all' ? (gs.list.length === 1 ? gs.list[0] : null) : gById(gpScope);
+    const people = [{ pk: (gs.list.find((g) => g.mePk) || {}).mePk || 'me', name: myName() || L('Du', 'You'), me: true, sel: store.sel, created_at: gs.me.base }]
+      .concat(Object.entries(members).filter(([, m]) => gpScope === 'all' || m.gid === gpScope)
+        .map(([pk, m]) => ({ pk, name: m.name, sel: m.sel, created_at: m.created_at }))
         .sort((a, b) => a.name.localeCompare(b.name, LANG)));
     // Personen-Filter (bleibt in diesem Browser gespeichert)
     const hidden = new Set((store.settings.gpHidden || []).filter((pk) => people.some((p) => p.pk === pk)));
@@ -2214,14 +2374,21 @@
         <div class="flex flex-wrap items-center gap-2">
           <h1 class="mr-auto text-2xl font-bold">${L('Gesamtplan', 'Group plan')}</h1>
           <button type="button" data-action="group-load" ${groupUi.busy ? 'disabled' : ''} class="${btnSoft} py-1.5">${icon('refresh', 'size-4')}${groupUi.busy === 'load' ? L('Lädt …', 'Loading …') : L('Aktualisieren', 'Refresh')}</button>
-          <button type="button" data-action="group-invite" class="${btnSoft} py-1.5">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
+          <button type="button" data-action="group-invite" ${scopeG ? `data-gid="${esc(scopeG.id)}"` : ''} class="${btnSoft} py-1.5">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
         </div>
+        ${gs.list.length > 1 ? `<div class="no-print mt-3 flex gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-1 dark:bg-ink-850" role="tablist">
+          ${[{ id: 'all', label: L('Alle', 'All') }].concat(gs.list.map((g) => ({ id: g.id, label: gLabel(g), g }))).map((x) => {
+            const on = gpScope === x.id;
+            return `<button type="button" role="tab" aria-selected="${on}" data-action="gp-scope" data-gid="${esc(x.id)}"
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${on ? 'bg-white text-slate-900 shadow-sm dark:bg-ink-700 dark:text-white' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'}">${x.g ? groupDot(x.g) : ''}${esc(x.label)}</button>`;
+          }).join('')}
+        </div>` : ''}
         <div data-save-badge class="mt-1 text-xs">${saveBadge()}</div>
         ${filterBar}
         <div class="mt-2 rounded-xl border border-slate-200 bg-white px-3 dark:border-ink-800 dark:bg-ink-900">
           <ul class="divide-y divide-slate-100 dark:divide-ink-850">${where || `<li class="py-3 text-sm text-slate-500">${L('Niemand ausgewählt – tippe oben auf einen Namen.', 'Nobody selected – tap a name above.')}</li>`}</ul>
         </div>
-        ${people.length < 2 ? `<p class="mt-4 text-sm text-slate-500 dark:text-slate-400">${L('Noch niemand sonst in der Gruppe. Lade jemanden ein – sobald die Person ihren Plan speichert, erscheint sie hier.', 'Nobody else in the group yet. Invite someone – once they save their plan, they show up here.')}</p>` : ''}
+        ${people.length < 2 ? `<p class="mt-4 text-sm text-slate-500 dark:text-slate-400">${scopeG || gpScope !== 'all' ? L('Noch niemand sonst in dieser Gruppe. Lade jemanden ein – sobald die Person ihren Plan teilt, erscheint sie hier.', 'Nobody else in this group yet. Invite someone – once they share their plan, they show up here.') : L('Noch niemand sonst in deinen Gruppen. Lade jemanden ein – sobald die Person ihren Plan teilt, erscheint sie hier.', 'Nobody else in your groups yet. Invite someone – once they share their plan, they show up here.')}</p>` : ''}
         ${days || `<p class="mt-6 text-center text-slate-500">${commonOnly ? L('Keine Talks, die alle Ausgewählten gemeinsam besuchen.', 'No talks that everyone selected attends together.') : shown.length ? L('Noch keine Talks geplant.', 'No talks planned yet.') : L('Niemand ausgewählt.', 'Nobody selected.')}</p>`}
       </div>`;
   }
@@ -2352,11 +2519,14 @@
         <li>The <b>group plan</b> shows who is where right now and who attends which talks. Tap people to <b>show or hide</b> them, and “Shared talks only” shows where you are together.</li>
         <li>In the calendar and the list, the others’ <b>initials</b> appear right on the talk.</li>
         <li>Plans travel <b>encrypted</b> via public Nostr relays. Anyone with the invite link can read all plans of the group, so only share it with people you trust.</li>
+        <li><b>Several groups</b>, e.g. friends and your hackspace: just create or join more groups. Each group has its own row in the menu with a status dot; tap it for invite, change name, rename and leave.</li>
+        <li>Each group gets <b>only your own plan</b>. What you see in one group never ends up in another. You have a separate key per group, so the groups cannot tell that you are elsewhere too.</li>
+        <li>In the group plan, pick the group or <b>All</b> at the top.</li>
       </ul>`],
     ['handy', 'phone', 'Continue on your phone', `
       <p>Planning on the laptop and want the same plan on your phone? In the menu under “Group”, tap <b>“To phone”</b> (or “For me – to my phone” under “Share link”) and scan the <b>QR code</b> with your phone.</p>
       <ul>
-        <li>On the phone you are then <b>the same person</b> with the same name in the group, not a second one.</li>
+        <li>On the phone you are then <b>the same person</b> with the same name in all your groups, not a second one.</li>
         <li>The plan from the sending device is the <b>master version</b>. When opened, the phone asks and, after you confirm, <b>replaces</b> the plan it had before. So there is only one state to start with.</li>
         <li>Changes <b>sync automatically</b> between your devices. If you change things on both, the changes are merged per talk.</li>
         <li>Send this link <b>only to yourself</b>: anyone who has it can change your plan. For others there is “Invite”.</li>
@@ -2406,7 +2576,7 @@
         </ul>`],
       ['gruppe', 'users', 'Gemeinsam planen (Gruppe)', `
         <ol>
-          <li><b>Gruppe erstellen</b> (links unter „Gruppe“ oder in „Mein Fahrplan“) und deinen Namen eingeben.</li>
+          <li><b>Gruppe erstellen</b> (links unter „Gruppe“ oder in „Mein Fahrplan“), der Gruppe einen Namen geben und deinen Namen eingeben.</li>
           <li>Den <b>Einladungslink</b> an deine Leute schicken. Wer ihn öffnet, gibt sich ebenfalls einen Namen. Alternativ: Link kopieren und unter <b>Gruppe beitreten</b> einfügen – praktisch in der Web-App.</li>
           <li>Fertig: Jede Person wählt ihre Talks wie gewohnt.</li>
         </ol>
@@ -2417,11 +2587,14 @@
           <li>Im <b>Gesamtplan</b> siehst du, wer gerade wo ist und wer welche Talks besucht. Personen lassen sich per Tippen <b>ein- und ausblenden</b>, und „Nur gemeinsame Talks“ zeigt, wo ihr zusammen seid.</li>
           <li>Im Kalender und in der Liste stehen die <b>Kürzel</b> der anderen direkt am Talk.</li>
           <li>Die Pläne laufen <b>verschlüsselt</b> über öffentliche Nostr-Relays. Wer den Einladungslink hat, kann alle Pläne der Gruppe lesen, also nur an Vertraute weitergeben.</li>
+          <li><b>Mehrere Gruppen</b>, z. B. Freunde und Hackspace: Einfach weitere Gruppen erstellen oder beitreten. Jede Gruppe hat links eine eigene Zeile mit Status-Punkt; antippen zeigt Einladen, Namen ändern, Umbenennen und Verlassen.</li>
+          <li>In jede Gruppe geht <b>nur dein eigener Plan</b>. Was du in einer Gruppe siehst, landet nie in einer anderen. Du hast pro Gruppe einen eigenen Schlüssel, die Gruppen können also nicht erkennen, dass du auch woanders bist.</li>
+          <li>Im Gesamtplan wählst du oben die Gruppe oder <b>Alle</b>.</li>
         </ul>`],
       ['handy', 'phone', 'Auf dem Handy weiterplanen', `
         <p>Du planst am Laptop und willst denselben Plan auf dem Smartphone? Tippe links unter „Gruppe“ auf <b>„Aufs Handy“</b> (oder bei „Link teilen“ auf „Für mich – aufs Handy“) und scanne den <b>QR-Code</b> mit dem Handy.</p>
         <ul>
-          <li>Auf dem Handy bist du dann <b>dieselbe Person</b> mit demselben Namen in der Gruppe, nicht eine zweite.</li>
+          <li>Auf dem Handy bist du dann <b>dieselbe Person</b> mit demselben Namen in allen deinen Gruppen, nicht eine zweite.</li>
           <li>Der Plan vom sendenden Gerät ist die <b>Master-Version</b>. Beim Öffnen fragt das Handy nach und <b>ersetzt</b> nach deiner Bestätigung den Plan, der dort bisher war. So gibt es zu Beginn nur einen Stand.</li>
           <li>Änderungen werden zwischen deinen Geräten <b>automatisch abgeglichen</b>. Änderst du auf beiden Geräten etwas, werden die Änderungen pro Talk zusammengeführt.</li>
           <li>Diesen Link <b>nur an dich selbst</b> schicken: Wer ihn hat, kann deinen Plan ändern. Für andere gibt es „Einladen“.</li>
@@ -2525,12 +2698,14 @@
     share: () => { actions['close-menu'](); doShare(); },
     refresh: () => refresh(true),
     'group-create': () => { actions['close-menu'](); runGroup('create', groupCreate); },
-    'group-save': () => { actions['close-menu'](); clearTimeout(autoTimer); groupUi.error = ''; autoSave(); },
-    'group-load': () => { actions['close-menu'](); runGroup('load', () => groupLoad(false)); },
-    'group-invite': () => { actions['close-menu'](); showInvite(false); },
-    'group-leave': () => { actions['close-menu'](); leaveGroup(); },
+    'group-save': () => { actions['close-menu'](); clearTimeout(autoTimer); groupUi.error = ''; gs.list.forEach((g) => { g.saveError = ''; }); autoSave(); },
+    'group-load': () => { actions['close-menu'](); runGroup('load', () => loadAll(false)); },
+    'group-invite': async (t) => { actions['close-menu'](); showInvite(gById(t.dataset.gid) || (t.dataset.gid ? null : await pickGroup(L('Einladen', 'Invite')))); },
+    'group-leave': (t) => { actions['close-menu'](); leaveGroup(gById(t.dataset.gid)); },
     'side-cal': () => { sideCalOpen = !sideCalOpen; renderSidebar(); },
-    'group-rename': () => { actions['close-menu'](); renameMe(); },
+    'group-rename': (t) => { actions['close-menu'](); renameMe(gById(t.dataset.gid)); },
+    'group-label': (t) => { actions['close-menu'](); renameGroup(gById(t.dataset.gid)); },
+    'gp-scope': (t) => { gpScope = t.dataset.gid || 'all'; render(); },
     'group-device': () => { actions['close-menu'](); showDevice(); },
     'paste-link': () => { actions['close-menu'](); pasteLink(); },
     'group-join': () => { actions['close-menu'](); pasteLink(true); },
@@ -2730,9 +2905,9 @@
     const dev = deviceFromHash();
     const devJoined = dev ? await adoptDevice(dev) : false;
     const gk = groupFromHash();
-    const joined = gk ? await joinGroup(gk) : false;
+    const joined = gk ? joinGroup(gk.sk, gk.label) : null;
     // Zuletzt bekannte Pläne der anderen (auch offline sichtbar)
-    if (group && group.members) await setMembers(group.members);
+    await setMembers();
     withDur();
     save();
     render({ scroll: true });
@@ -2740,8 +2915,8 @@
     // Neu beigetreten: Name festlegen und eigenen Plan teilen.
     // Sonst mit Gruppenschlüssel automatisch alle Pläne holen.
     if (devJoined) runGroup('join', afterDevice);
-    else if (joined) runGroup('join', afterJoin);
-    else if (group && navigator.onLine) runGroup('load', () => groupLoad(true), true);
+    else if (joined) runGroup('join', () => afterJoin(joined));
+    else if (hasGroup() && navigator.onLine) runGroup('load', () => loadAll(true), true);
     // Erster Start als Web-App: einmal fragen, ob Gruppe/Plan aus dem Browser mitkommen soll
     if (!dev && !gk) setTimeout(appFirstRun, 1200);
   })();

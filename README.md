@@ -25,7 +25,7 @@ Each link opens the GitHub Pages demo. Nothing is sent anywhere: the selection l
 
 If a link carries a plan and you already have one, the app asks: **Ersetzen** (replace), **Zusammenführen** (merge) or **Behalten** (keep).
 
-Group sync works on the demo too: **Gruppe → Gruppe erstellen** creates your own encrypted group; share the invite link only with people you trust.
+Group sync works on the demo too: **Group → Create group** creates your own encrypted group (you can be in several); share the invite link only with people you trust.
 
 ---
 
@@ -38,7 +38,7 @@ Group sync works on the demo too: **Gruppe → Gruppe erstellen** creates your o
 | My schedule | Talks per day, now / next, breaks, room changes, overlaps with “where to go” |
 | Times | Arrive / leave per talk, notes |
 | Plan link | Selection compressed into the URL fragment (`p=`) |
-| Group | One plan per person, combined plan, person filter, “only shared talks” |
+| Groups | Several groups at once, one plan per person, combined plan per group or for all, person filter, “only shared talks”, status per group |
 | Multiple devices | Device link / QR code, three-way merge |
 | Offline | Service worker, iOS home-screen app, update banner |
 | Export | JSON (import/export), `.ics` |
@@ -138,7 +138,8 @@ group key (invite link)                     personal key
 
 | Aspect | Implementation |
 |---|---|
-| Event | kind `30078` (NIP-78, parameterized replaceable), content `{ name, p }` |
+| Event | kind `30078` (NIP-78, parameterized replaceable), content `{ name, p }` – only your own plan |
+| Several groups | your plan is published into every group you are in, each time signed with that group's own personal key, so groups cannot link you; nothing read from one group is sent to another |
 | Write access | relays replace only events of the same author → nobody can overwrite another person's plan, no conflicts between people |
 | Saving | automatic, 2.5 s debounce; errors retry on the next sync |
 | Sync | on start, every 60 s while visible, `visibilitychange`, `online` |
@@ -146,10 +147,12 @@ group key (invite link)                     personal key
 | Keys | only in the URL fragment, removed from the URL once stored in `localStorage` |
 | Target size | 3–5 people |
 
-**Device link** `#/mein?g=<group>&ich=<sk>&n=<name>&p=<plan>&t=<unix>`
+**Invite link** `#/mein?g=<group>&gn=<group name>`
+
+**Device link** `#/mein?gs=<group>:<sk>:<group name>:<name>,…&n=<name>&p=<plan>&t=<unix>` (all groups; the old single-group form `g=…&ich=…` still works)
 
 - The plan in the link is the master; the target device replaces its plan after confirmation.
-- After that only newer group states win (`created_at > t`).
+- After that only newer states of your own plan, from any group, win (`created_at > t`).
 - Concurrent edits: three-way merge per talk (base / local / remote; compares arrive, leave, note).
 
 **Security**
@@ -189,7 +192,7 @@ Triggers: `visibilitychange` (at most every 2 min), `online`, 8 s after start, e
 
 ### Release
 
-1. In `index.html`, set `window.APP_VERSION` **and** all three `?v=` (`data/schedule.js`, `app.js`, `group.js`) to the same new number (currently `57`).
+1. In `index.html`, set `window.APP_VERSION` **and** all three `?v=` (`data/schedule.js`, `app.js`, `group.js`) to the same new number (currently `58`).
 2. Upload the changed files (or push, for GitHub Pages).
 
 New file names → no stale browser or CDN cache; `sw.js?v=N` registers again.
@@ -203,7 +206,7 @@ Cloudflare: script tags carry `data-cfasync="false"` (Rocket Loader).
 |---|---|
 | Selection | URL (`p=`), `localStorage` |
 | Settings, filters, language | `localStorage` |
-| Group (keys, name, states) | `localStorage` (`fahrplan40c3:group`) |
+| Groups (keys, names, states) | `localStorage` (`fahrplan40c3:groups`; the old `fahrplan40c3:group` is moved over on first start) |
 | Schedule | `localStorage`, service worker cache |
 
 **Reset device:** deletes all `fahrplan40c3*` keys in `localStorage`/`sessionStorage` and (when online) the `fahrplan-*` service worker caches. Confirmed by typing `reset`. Nothing is sent; other devices and relay events stay.
