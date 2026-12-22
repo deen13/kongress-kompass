@@ -902,6 +902,7 @@
   }
 
   // ---------------------------------------------------------------- Kalender
+  let calRoomsOpen = false;   // Raum-Knöpfe über dem Kalender aufgeklappt
   function renderCalendar(opts) {
     const day = data.days.find((d) => d.index === route.day) || data.days[0];
     route.day = day.index;
@@ -910,6 +911,7 @@
     const hidden = store.settings.hiddenRooms || [];
     let rooms = usedRooms.filter((r) => !hidden.includes(r.name));
     if (!rooms.length) rooms = usedRooms;
+    const nHidden = usedRooms.length - rooms.length;
     const roomCol = {};
     rooms.forEach((r, i) => { roomCol[r.name] = i + 2; });
     const visible = dayEvents.filter((e) => roomCol[e.col]);
@@ -1020,8 +1022,13 @@
           <label class="inline-flex cursor-pointer items-center gap-2 rounded-full border border-slate-200 px-3 py-1 text-xs font-medium dark:border-ink-700">
             <input type="checkbox" data-action="only-mine" ${onlyMine ? 'checked' : ''} class="size-3.5 accent-orange-500"> ${L('Nur meine hervorheben', 'Highlight mine only')}
           </label>
-          <span class="mx-1 hidden h-4 w-px bg-slate-200 sm:block dark:bg-ink-700"></span>
-          <div class="flex w-full flex-wrap items-center gap-1.5"><span class="mr-0.5 text-xs text-slate-500 dark:text-slate-400">${L('Räume', 'Rooms')}:</span>${roomChips}</div>
+          <button type="button" data-action="cal-rooms" aria-expanded="${calRoomsOpen}" aria-controls="cal-rooms" class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${nHidden
+            ? 'border-orange-500 text-orange-600 dark:text-orange-400' : 'border-slate-200 dark:border-ink-700'}">
+            ${icon('filter', 'size-3.5')}${L('Räume', 'Rooms')} · ${nHidden ? L(`${rooms.length} von ${usedRooms.length}`, `${rooms.length} of ${usedRooms.length}`) : usedRooms.length}
+            <span class="transition-transform ${calRoomsOpen ? 'rotate-180' : ''}">${icon('chevron', 'size-3.5')}</span>
+          </button>
+          ${nHidden ? `<button type="button" data-action="cal-rooms-all" class="text-xs font-medium text-orange-600 underline underline-offset-2 dark:text-orange-400">${L('Alle zeigen', 'Show all')}</button>` : ''}
+          <div id="cal-rooms" class="${calRoomsOpen ? 'flex' : 'hidden'} w-full flex-wrap items-center gap-1.5">${roomChips}</div>
         </div>
       </div>
       <div class="cal-grid pb-24 lg:pb-8" style="grid-template-columns:3.25rem repeat(${nCols}, minmax(var(--cal-col), 1fr));grid-template-rows:3rem repeat(${slices}, minmax(0.45rem, auto));min-width:calc(3.25rem + ${nCols} * var(--cal-col))">
@@ -2625,7 +2632,7 @@
     ['start', 'star', 'Picking talks', `
       <p>In the <b>calendar</b> (all halls side by side) or the <b>list</b>, tap <b>＋</b> on a talk. An orange tick shows it is selected. Tap again to remove it.</p>
       <ul>
-        <li>Switch the <b>day</b> at the top. Use the room buttons to hide halls. On the far right, <b>“No fixed room”</b> lists events whose location is still open or only described.</li>
+        <li>Switch the <b>day</b> at the top. Under <b>“Rooms”</b> you can hide halls. On the far right, <b>“No fixed room”</b> lists events whose location is still open or only described.</li>
         <li><b>“Highlight mine only”</b> greys out everything else.</li>
         <li>In the list you can <b>search</b> by title, person or topic.</li>
         <li>If two selected talks overlap, they are marked <b>“Overlap”</b>.</li>
@@ -2693,7 +2700,7 @@
       ['start', 'star', 'Talks auswählen', `
         <p>Im <b>Kalender</b> (alle Säle nebeneinander) oder in der <b>Liste</b> tippst du bei einem Talk auf <b>＋</b>. Ein orangefarbener Haken zeigt: gewählt. Nochmal tippen entfernt ihn.</p>
         <ul>
-          <li>Oben wechselst du den <b>Tag</b>. Mit den Raum-Knöpfen blendest du Säle aus. Ganz rechts unter <b>„Ohne festen Raum“</b> stehen Events, deren Ort noch offen oder nur beschrieben ist.</li>
+          <li>Oben wechselst du den <b>Tag</b>. Unter <b>„Räume“</b> blendest du Säle aus. Ganz rechts unter <b>„Ohne festen Raum“</b> stehen Events, deren Ort noch offen oder nur beschrieben ist.</li>
           <li><b>„Nur meine hervorheben“</b> graut alles andere aus.</li>
           <li>In der Liste kannst du nach Titel, Person oder Thema <b>suchen</b>.</li>
           <li>Überschneiden sich zwei gewählte Talks, steht <b>„Überschneidung“</b> daran.</li>
@@ -2823,6 +2830,8 @@
     'list-mine': () => { listState.mine = !listState.mine; renderList(); },
     'list-filters': () => { listState.open = !listState.open; renderList(); },
     'list-reset': () => { Object.assign(listState, { q: '', day: '', track: '', room: '', lang: '', mine: false }); renderList(); },
+    'cal-rooms': () => { calRoomsOpen = !calRoomsOpen; render(); },
+    'cal-rooms-all': () => { store.settings.hiddenRooms = []; save(); render(); },
     room: (t) => {
       const name = t.dataset.room;
       const h = new Set(store.settings.hiddenRooms || []);
