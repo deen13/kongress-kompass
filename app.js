@@ -724,7 +724,7 @@
       ${icon(on ? 'check' : 'plus', size === 'lg' ? 'size-5' : 'size-4')}</button>`;
   }
   const trackPill = (e) => e.track
-    ? `<span class="inline-flex items-center gap-1.5 text-xs font-medium" style="color:color-mix(in oklab, ${e.color} 75%, currentColor)"><span class="size-2 rounded-full" style="background:${e.color}"></span>${esc(e.track)}</span>`
+    ? `<span class="inline-flex items-center gap-1.5 text-xs font-medium" style="color:color-mix(in oklab, ${e.color} 75%, currentColor)"><span class="size-2 shrink-0 rounded-full" style="background:${e.color}"></span>${esc(e.track)}</span>`
     : '';
   const speakersLine = (e) => e.persons.map((p) => esc(p.name)).join(', ');
   function roomLabel(name) {
@@ -973,21 +973,19 @@
       const fade = onlyMine && !sel;
       cells.push(`
       <div role="button" tabindex="0" data-open="${esc(e.guid)}"
-        class="group relative z-10 m-px flex min-w-0 overflow-hidden rounded-md border text-left shadow-xs transition-[box-shadow,opacity] hover:z-20 hover:shadow-md cursor-pointer
+        class="group @container relative z-10 m-px flex min-w-0 overflow-hidden rounded-md border text-left shadow-xs transition-[box-shadow,opacity] hover:z-20 hover:shadow-md cursor-pointer
           ${sel ? 'border-orange-500 ring-1 ring-orange-500 bg-orange-50 dark:bg-orange-500/10' : 'border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-900'}
           ${fade ? 'opacity-30 hover:opacity-100' : ''}"
         style="grid-row:${rowOf(e.start)} / ${rowEnd(e)};grid-column:${roomCol[e.col] + (lane[e.guid] || 0)}">
-        <div class="hidden w-[4.25rem] shrink-0 flex-col gap-0.5 px-2 py-2 text-sm leading-tight tabular-nums text-slate-900 xl:flex" style="background:${e.color}">
+        <div class="hidden w-[4.25rem] shrink-0 flex-col gap-0.5 px-2 py-2 text-sm leading-tight tabular-nums text-slate-900 @[17rem]:flex" style="background:${e.color}">
           <span class="font-semibold">${hm(e.start)}</span><span class="opacity-80">${durLabel(e.dur)}</span>
         </div>
-        <div class="w-1 shrink-0 xl:hidden" style="background:${e.color}"></div>
-        <div class="flex min-w-0 flex-1 flex-col gap-0.5 px-2 py-1.5 xl:px-2.5 xl:py-2">
-          <div class="flex items-start gap-1.5">
-            <div class="min-w-0 flex-1">
-              <div class="text-[11px] font-semibold tabular-nums text-slate-500 xl:hidden dark:text-slate-400">${hm(e.start)} · ${durLabel(e.dur)}</div>
-              <h3 class="text-[13px] leading-snug font-semibold break-words text-pretty xl:text-sm">${esc(e.title)}</h3>
-            </div>
-            ${toggleButton(e)}
+        <div class="w-1 shrink-0 @[17rem]:hidden" style="background:${e.color}"></div>
+        <div class="flex min-w-0 flex-1 flex-col gap-0.5 px-2 py-1.5 @[17rem]:px-2.5 @[17rem]:py-2">
+          <div>
+            <div class="float-right ml-1.5">${toggleButton(e)}</div>
+            <div class="text-[11px] font-semibold tabular-nums text-slate-500 @[17rem]:hidden dark:text-slate-400">${hm(e.start)} · ${durLabel(e.dur)}</div>
+            <h3 class="cal-title text-[13px] leading-snug font-semibold break-words @[17rem]:text-sm"${/^(de|en)$/.test(e.language) ? ` lang="${e.language}"` : ''}>${esc(e.title)}</h3>
           </div>
           ${e.loose ? `<p class="line-clamp-2 text-xs leading-snug text-slate-600 dark:text-slate-400">${icon('pin', 'size-3 inline')} ${esc(e.room)}</p>` : ''}
           ${e.persons.length ? `<p class="line-clamp-2 text-xs leading-snug text-slate-600 dark:text-slate-400">${speakersLine(e)}</p>` : ''}
@@ -1010,7 +1008,7 @@
     const mineToday = myEvents().filter((e) => e.day === day.index).length;
     const nowCard = renderNowCard(true);
     $('#view').innerHTML = `
-      <div class="cal-wrap" style="width:max(100%, calc(3.25rem + ${nCols} * 9.5rem))">
+      <div class="cal-wrap" style="width:max(100%, calc(3.25rem + ${nCols} * var(--cal-col)))">
       <div class="cal-head z-40 border-b border-slate-200 bg-white px-3 pt-3 pb-3 sm:px-5 sm:pt-5 dark:border-ink-800 dark:bg-ink-950" style="width:${$('#main').clientWidth}px">
         <div class="flex flex-wrap items-end gap-x-3 gap-y-1">
           <h1 class="text-xl font-bold sm:text-2xl">${esc(day.label)}</h1>
@@ -1026,7 +1024,7 @@
           <div class="flex w-full flex-wrap items-center gap-1.5"><span class="mr-0.5 text-xs text-slate-500 dark:text-slate-400">${L('Räume', 'Rooms')}:</span>${roomChips}</div>
         </div>
       </div>
-      <div class="cal-grid pb-24 lg:pb-8" style="grid-template-columns:3.25rem repeat(${nCols}, minmax(9.5rem, 1fr));grid-template-rows:3rem repeat(${slices}, minmax(0.45rem, auto));min-width:calc(3.25rem + ${nCols} * 9.5rem)">
+      <div class="cal-grid pb-24 lg:pb-8" style="grid-template-columns:3.25rem repeat(${nCols}, minmax(var(--cal-col), 1fr));grid-template-rows:3rem repeat(${slices}, minmax(0.45rem, auto));min-width:calc(3.25rem + ${nCols} * var(--cal-col))">
         ${cells.join('')}
       </div>
       </div>`;

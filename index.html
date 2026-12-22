@@ -66,6 +66,11 @@
     .help-body ul { list-style: disc; padding-left: 1.25rem; } .help-body ol { list-style: decimal; padding-left: 1.25rem; } .help-body li + li { margin-top: .25rem; }
   </style>
   <style>
+    /* Breite einer Raumspalte im Kalender */
+    :root { --cal-col: 10rem; }
+    @media (min-width: 640px) { :root { --cal-col: 13rem; } }
+    /* Nur sehr lange Wörter trennen, sonst ganze Wörter umbrechen */
+    @supports (hyphenate-limit-chars: 16 6 6) { .cal-title { hyphens: auto; hyphenate-limit-chars: 16 6 6; } }
     .cal-grid { display: grid; position: relative; }
     #status-strip { position: fixed; top: 0; left: 0; right: 0; height: calc(env(safe-area-inset-top) + 1px); background: #ffffff; z-index: 200; pointer-events: none; }
     .dark #status-strip { background: #0a0e1a; }
