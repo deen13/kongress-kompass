@@ -37,6 +37,7 @@ Group sync works on the demo too: **Group → Create group** creates your own en
 | List | Full-text search, filters day / track / room / language / “only mine” |
 | My schedule | Talks per day, now / next, breaks, room changes, overlaps with “where to go” |
 | Map | Vector map of the venue: tap a room for its location and what is on, estimated walking time between rooms |
+| Statistics | Minutes per category, day, room and language, walking time, talk buddies (group members with the most shared talks) |
 | Times | Arrive / leave per talk, notes |
 | Plan link | Selection compressed into the URL fragment (`p=`) |
 | Groups | Several groups at once, one plan per person, combined plan per group or for all, person filter, “only shared talks”, status per group |
@@ -100,7 +101,7 @@ External resources (loaded at runtime):
 | [`nostr-tools@2`](https://github.com/nbd-wtf/nostr-tools) | esm.sh | when a group is used |
 | [`qrcode-generator@1.4.4`](https://github.com/kazuhikoarase/qrcode-generator) | esm.sh | for the QR code |
 
-Routing is hash-based, `#/<view>?day=&e=&p=`. Views: `kalender`, `liste`, `mein`, `gruppe`, `vortragende`, `karte`, `anleitung`. The map also takes `o=<place>` and `von=<place>` (start of a route).
+Routing is hash-based, `#/<view>?day=&e=&p=`. Views: `kalender`, `liste`, `mein`, `gruppe`, `vortragende`, `karte`, `statistik`, `anleitung`. The map also takes `o=<place>` and `von=<place>` (start of a route).
 
 ---
 

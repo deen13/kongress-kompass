@@ -22,7 +22,7 @@
   const SLICE = 5;              // Minuten pro Rasterzeile im Kalender
   const MIN = 60000;
   const VENUE = window.VENUE;   // Hallen, Orte, Wege (data/venue.js)
-  const VIEWS = ['kalender', 'liste', 'mein', 'gruppe', 'vortragende', 'karte', 'anleitung'];
+  const VIEWS = ['kalender', 'liste', 'mein', 'gruppe', 'vortragende', 'karte', 'statistik', 'anleitung'];
 
   // ---------------------------------------------------------------- Helfer
   const $ = (s, r = document) => r.querySelector(s);
@@ -367,6 +367,7 @@
     gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     refresh: '<path d="M20 11a8 8 0 00-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0014.6 4.5L20 16M20 20v-4h-4"/>',
+    chart: '<path d="M4 20h16M7 16v-5M12 16V5M17 16V9"/>',
     map: '<path d="M9 4L3 6.5v13L9 17l6 3 6-2.5v-13L15 7zM9 4v13M15 7v13"/>',
     pin: '<path d="M12 21s-7-6.2-7-11.5A7 7 0 0112 2.5a7 7 0 017 7C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
     alert: '<path d="M12 3l9.5 17h-19z"/><path d="M12 10v4.5M12 17.5v.5"/>',
@@ -818,6 +819,7 @@
           ${navItem('gruppe', L('Gesamtplan', 'Group plan'), 'users', hasGroup() ? Object.keys(members).length + 1 : '')}
           ${navItem('vortragende', L('Vortragende', 'Speakers'), 'mic')}
           ${navItem('karte', L('Karte', 'Map'), 'map')}
+          ${navItem('statistik', L('Statistik', 'Statistics'), 'chart')}
           ${navItem('anleitung', L('Anleitung', 'Guide'), 'help')}
         </nav>
         <div class="mt-5 px-3 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">${L('Meine Daten', 'My data')}</div>
@@ -860,7 +862,7 @@
   }
 
   function renderTopbar() {
-    const titles = { kalender: L('Kalender', 'Calendar'), liste: L('Programm', 'Programme'), mein: L('Mein Fahrplan', 'My schedule'), gruppe: L('Gesamtplan', 'Group plan'), vortragende: L('Vortragende', 'Speakers'), karte: L('Karte', 'Map'), anleitung: L('Anleitung', 'Guide') };
+    const titles = { kalender: L('Kalender', 'Calendar'), liste: L('Programm', 'Programme'), mein: L('Mein Fahrplan', 'My schedule'), gruppe: L('Gesamtplan', 'Group plan'), vortragende: L('Vortragende', 'Speakers'), karte: L('Karte', 'Map'), statistik: L('Statistik', 'Statistics'), anleitung: L('Anleitung', 'Guide') };
     $('#topbar').innerHTML = `
       <button type="button" data-action="open-menu" class="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-ink-800" aria-label="${L('Menü', 'Menu')}">${icon('menu')}</button>
       <div class="min-w-0 flex-1">
@@ -1444,7 +1446,8 @@
           ${stat(list.length, 'Talks')}
           ${stat(durLabel(Math.round(totalMin)), L('im Saal', 'in the hall'))}
           ${stat(nConf, nConf === 1 ? L('Überschneidung', 'overlap') : L('Überschneidungen', 'overlaps'), nConf ? 'text-red-600 dark:text-red-400' : '')}
-        </div>` : ''}
+        </div>
+        <a href="${hashFor({ view: 'statistik' })}" class="no-print mt-2 inline-flex items-center gap-1.5 text-sm font-medium text-orange-600 underline underline-offset-2 dark:text-orange-400">${icon('chart', 'size-4')}${L('Mehr Statistik', 'More statistics')}</a>` : ''}
         ${list.length ? `<div class="mt-3">${renderNowCard(false)}</div>` : ''}
         ${appWelcome()}
         ${renderGroupCard(true)}
@@ -1694,6 +1697,165 @@
       ev.preventDefault();
       zoomMap(Math.exp(-clamp(ev.deltaY, -50, 50) * 0.01), ...toMap(ev.clientX, ev.clientY));
     }, { passive: false });
+  }
+
+  // ---------------------------------------------------------------- Statistik
+  let statPast = false;   // nur bis jetzt zählen statt des ganzen Plans
+  const STAT_ROOMS = 10;  // längere Raumlisten: Rest zusammenfassen
+  const STAT_BREAK = 15;  // ab so vielen Minuten Lücke gilt es als Pause
+
+  // Nur das kuratierte Programm hat Kategorien (Tracks). Alles andere nach Art
+  // zusammenfassen; die Bezeichnungen im Fahrplan sind uneinheitlich („Workshop 50 Minutes“).
+  const STAT_TYPES = [
+    [/podcast/i, 'Podcasts'],
+    [/workshop/i, 'Workshops'],
+    [/meet-?up|treffen/i, L('Treffen', 'Meetups')],
+    [/performance|theater|concert|konzert|\bdj\b/i, L('Musik und Auftritte', 'Music and performances')],
+    [/talk|vortrag/i, L('Weitere Talks', 'Other talks')],
+  ];
+  const statCategory = (e) => e.track || (STAT_TYPES.find(([re]) => re.test(e.type)) || [])[1] || L('Sonstiges / selbst organisiert', 'Other / self-organized');
+
+  // Zahlen zu einer Auswahl. until = Zeitpunkt, nach dem nichts mehr zählt.
+  function planStats(until = Infinity) {
+    const items = myEvents().map((e) => { const w = win(e); return { e, from: w.from, to: Math.min(w.to, until) }; })
+      .filter((x) => x.to > x.from);
+    const mins = (x) => (x.to - x.from) / MIN;
+    const sum = (key) => {
+      const m = new Map();
+      items.forEach((x) => {
+        const k = key(x.e);
+        const r = m.get(k) || { key: k, min: 0, n: 0 };
+        r.min += mins(x); r.n++;
+        m.set(k, r);
+      });
+      return [...m.values()].sort((a, b) => b.min - a.min || b.n - a.n);
+    };
+    const total = items.reduce((s, x) => s + mins(x), 0);
+    // Überschneidungen und längste Strecke: Zeiten zu Blöcken zusammenlegen
+    let real = 0, end = -Infinity, run = null, longest = null;
+    items.forEach((x) => {
+      real += Math.max(0, x.to - Math.max(x.from, end)) / MIN;
+      if (run && x.from - end < STAT_BREAK * MIN) run.to = Math.max(run.to, x.to);
+      else run = { from: x.from, to: x.to };
+      if (!longest || run.to - run.from > longest.to - longest.from) longest = Object.assign({}, run);
+      end = Math.max(end, x.to);
+    });
+    // Wege zwischen aufeinanderfolgenden Talks eines Tages
+    const walk = { min: 0, n: 0, unknown: 0 };
+    items.forEach((x, i) => {
+      const p = items[i - 1];
+      if (!p || p.e.day !== x.e.day || (p.e.room === x.e.room && !x.e.open)) return;
+      const way = p.e.open || x.e.open ? null : VENUE.route(VENUE.find(p.e.room), VENUE.find(x.e.room));
+      if (!way) walk.unknown++;
+      else if (way.min) { walk.min += way.min; walk.n++; }
+    });
+    // Gemeinsam heißt: gleicher Talk und zur selben Zeit im Saal
+    const buddies = Object.entries(members).map(([pk, m]) => {
+      const r = { pk, name: m.name, gid: m.gid, n: 0, min: 0 };
+      items.forEach((x) => {
+        if (!m.sel[x.e.code]) return;
+        const w = winOf(x.e, m.sel[x.e.code]);
+        const both = (Math.min(w.to, x.to) - Math.max(w.from, x.from)) / MIN;
+        if (both > 0) { r.n++; r.min += both; }
+      });
+      return r;
+    }).sort((a, b) => b.n - a.n || b.min - a.min || a.name.localeCompare(b.name, LANG));
+    return {
+      n: items.length, total, overlap: total - real, longest, walk, buddies,
+      tracks: sum(statCategory), rooms: sum((e) => e.open ? '' : e.room), days: sum((e) => e.day), langs: sum((e) => langLabel(e.language)),
+    };
+  }
+
+  function renderStats() {
+    const t = now();
+    const started = t > (data.days[0]?.start ?? Infinity);
+    const s = planStats(statPast && started ? t : Infinity);
+    const muted = 'text-slate-500 dark:text-slate-400';
+    const card = 'rounded-xl border border-slate-200 bg-white p-4 dark:border-ink-800 dark:bg-ink-900';
+    const nTalks = (n) => n === 1 ? '1 Talk' : `${n} Talks`;
+    const minText = (m) => `${Math.round(m).toLocaleString(LANG)} min`;
+    const share = (m) => `${Math.round(m / s.total * 100)} %`;
+    const tile = (label, value, sub) => `
+      <div class="${card} !p-3">
+        <div class="text-xs ${muted}">${label}</div>
+        <div class="mt-0.5 text-xl font-bold sm:text-2xl">${value}</div>
+        <div class="mt-0.5 text-xs ${muted}">${sub}</div>
+      </div>`;
+    // Balkenliste: eine Farbe, jeder Wert steht dabei. max = Länge des vollen Balkens
+    const bars = (rows, max) => `<ul class="mt-3 space-y-2.5">${rows.map((r) => `
+      <li>
+        <div class="flex items-baseline gap-3 text-sm">
+          <span class="min-w-0 flex-1 truncate font-medium">${r.label}</span>
+          <span class="shrink-0 font-semibold tabular-nums">${r.value}</span>
+        </div>
+        <div class="mt-1 h-2" aria-hidden="true">${r.v > 0 ? `<div class="h-full min-w-1 rounded-r bg-orange-500" style="width:${(r.v / max * 100).toFixed(1)}%"></div>` : ''}</div>
+        <div class="mt-1 text-xs ${muted}">${r.sub}</div>
+      </li>`).join('')}</ul>`;
+    const block = (title, hint, body) => `
+      <section class="${card} min-w-0">
+        <h2 class="font-semibold">${title}</h2>
+        ${hint ? `<p class="text-xs ${muted}">${hint}</p>` : ''}
+        ${body}
+      </section>`;
+    const minBars = (rows, label) => bars(rows.map((r) => ({
+      label: label(r), v: r.min, value: minText(r.min), sub: `${nTalks(r.n)} · ${share(r.min)}`,
+    })), Math.max(...rows.map((r) => r.min)));
+
+    let body;
+    if (!s.n) {
+      body = `<div class="${card} mt-4 text-center">
+        <p class="font-semibold">${statPast && started ? L('Bis jetzt hattest du noch keinen Talk', 'You have not had a talk yet') : L('Noch keine Talks gewählt', 'No talks selected yet')}</p>
+        <p class="mt-1 text-sm ${muted}">${L('Sobald Talks in deinem Fahrplan stehen, siehst du hier, womit du deine Zeit verbringst.', 'Once your schedule has talks, you will see here how you spend your time.')}</p>
+        <a href="${hashFor({ view: 'kalender', day: route.day })}" class="${btnPrimary} mt-3">${icon('calendar', 'size-4')}${L('Zum Kalender', 'To the calendar')}</a>
+      </div>`;
+    } else {
+      const rooms = s.rooms.length > STAT_ROOMS ? s.rooms.slice(0, STAT_ROOMS - 1) : s.rooms;
+      const rest = s.rooms.slice(rooms.length);
+      const restRow = rest.length ? [rest.reduce((a, r) => ({ rest: rest.length, min: a.min + r.min, n: a.n + r.n }), { min: 0, n: 0 })] : [];
+      const days = data.days.map((d) => s.days.find((r) => r.key === d.index) || { key: d.index, min: 0, n: 0 });
+      const w = s.walk;
+      const buddyTop = Math.max(1, ...s.buddies.map((b) => b.n));
+      const buddyBody = !hasGroup()
+        ? `<p class="mt-2 text-sm">${L('In einer Gruppe siehst du hier, mit wem du die meisten Talks teilst.', 'In a group you will see here who you share the most talks with.')}</p>
+           <button type="button" data-action="group-create" class="${btnSoft} mt-3">${icon('users', 'size-4')}${L('Gruppe erstellen', 'Create group')}</button>`
+        : !s.buddies.length
+          ? `<p class="mt-2 text-sm">${L('In deiner Gruppe ist noch niemand außer dir.', 'Nobody else has joined your group yet.')}</p>
+             <button type="button" data-action="group-invite" class="${btnSoft} mt-3">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>`
+          : bars(s.buddies.map((b) => ({
+            label: `<span class="mr-1.5 inline-grid size-5 place-items-center rounded-full align-middle text-[10px] font-semibold text-white" style="background:${memberColor(b.pk)}" aria-hidden="true">${esc(initials(b.name))}</span>${esc(b.name)}`,
+            v: b.n, value: nTalks(b.n),
+            sub: [b.n ? L(`${minText(b.min)} zusammen`, `${minText(b.min)} together`) : L('noch nichts gemeinsam', 'nothing in common yet'), gs.list.length > 1 && gById(b.gid) ? esc(gLabel(gById(b.gid))) : ''].filter(Boolean).join(' · '),
+          })), buddyTop);
+      body = `
+        <div class="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-4">
+          ${tile(L('Zeit in Talks', 'Time in talks'), durLabel(Math.round(s.total)), minText(s.total) + (s.overlap >= 1 ? L(`, davon ${minText(s.overlap)} doppelt belegt`, `, ${minText(s.overlap)} of it double-booked`) : ''))}
+          ${tile('Talks', s.n, L(`im Schnitt ${minText(s.total / s.n)}`, `${minText(s.total / s.n)} on average`))}
+          ${tile(L('Zu Fuß unterwegs', 'Walking'), w.n || !w.unknown ? `${w.n ? L('ca. ', 'approx. ') : ''}${durLabel(w.min)}` : '–', L(`${w.n} ${w.n === 1 ? 'Weg' : 'Wege'} zwischen Räumen`, `${w.n} ${w.n === 1 ? 'walk' : 'walks'} between rooms`) + (w.unknown ? L(`, ${w.unknown} unbekannt`, `, ${w.unknown} unknown`) : ''))}
+          ${tile(L('Längste Strecke am Stück', 'Longest stretch'), durLabel(Math.round((s.longest.to - s.longest.from) / MIN)), L(`ohne ${STAT_BREAK} min Pause, ${esc(data.days.find((d) => s.longest.from < d.end)?.weekday || '')} ab ${hm(s.longest.from)}`, `without a ${STAT_BREAK} min break, ${esc(data.days.find((d) => s.longest.from < d.end)?.weekday || '')} from ${hm(s.longest.from)}`))}
+        </div>
+        <div class="mt-4 grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-2">
+          <div class="space-y-4">
+            ${block(L('Minuten pro Kategorie', 'Minutes per category'), L('Events außerhalb des Hauptprogramms nach Art', 'Events outside the main programme by type'), minBars(s.tracks, (r) => esc(r.key)))}
+            ${block(L('Minuten pro Tag', 'Minutes per day'), '', bars(days.map((r) => ({ label: esc(data.days.find((d) => d.index === r.key).label), v: r.min, value: minText(r.min), sub: nTalks(r.n) })), Math.max(...days.map((r) => r.min))))}
+          </div>
+          <div class="space-y-4">
+            ${block(L('Talk-Buddies', 'Talk buddies'), hasGroup() && s.buddies.length ? L('Wer mit dir zur selben Zeit im selben Talk sitzt', 'Who is in the same talk as you at the same time') : '', buddyBody)}
+            ${block(L('Minuten pro Raum', 'Minutes per room'), '', minBars([...rooms, ...restRow], (r) => r.rest ? L(`${r.rest} weitere Räume`, `${r.rest} more rooms`) : r.key ? roomLink(r.key) : L('Ort noch offen', 'Location TBD')))}
+            ${s.langs.length > 1 ? block(L('Minuten pro Sprache', 'Minutes per language'), '', minBars(s.langs, (r) => esc(r.key || L('Ohne Angabe', 'Not specified')))) : ''}
+          </div>
+        </div>
+        <p class="mt-4 text-xs ${muted}">${L('Gezählt wird nach deinen Komme- und Gehe-Zeiten. Überschneiden sich Talks, zählt jeder für sich. Wegzeiten sind geschätzt.', 'Counted using your arrive and leave times. If talks overlap, each one counts in full. Walking times are estimates.')}</p>`;
+    }
+    const chip = (past, label) => `<button type="button" data-action="stat-range" data-past="${past ? 1 : ''}" aria-pressed="${statPast === past}" class="rounded-full border px-3 py-1 text-sm font-medium transition-colors ${statPast === past
+      ? 'border-orange-500 bg-orange-500 text-white' : 'border-slate-200 hover:bg-slate-100 dark:border-ink-700 dark:hover:bg-ink-800'}">${label}</button>`;
+    $('#view').innerHTML = `
+      <div class="mx-auto max-w-5xl px-3 py-4 pb-24 sm:px-5 lg:py-6 lg:pb-10">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="mr-auto text-2xl font-bold">${L('Statistik', 'Statistics')}</h1>
+          ${started ? chip(false, L('Ganzer Plan', 'Whole plan')) + chip(true, L('Bis jetzt', 'So far')) : ''}
+        </div>
+        ${body}
+      </div>`;
   }
 
   // ---------------------------------------------------------------- Vortragende
@@ -2918,6 +3080,8 @@
     ['karte', 'map', 'Map', `
       <p>The <b>Map</b> (in the menu) shows halls, rooms and entrances. Tap a room to see where it is and what is on there. <b>“Route from here”</b> estimates the walk to a second room. Rooms in your schedule and in the talk details link to the map.</p>
       <p>Zoom with <b>+ / −</b> or two fingers. A dashed outline means the position is only approximate. The map also works offline.</p>`],
+    ['statistik', 'chart', 'Statistics', `
+      <p><b>Statistics</b> (in the menu) adds up your minutes per category, day, room and language. In a group, <b>Talk buddies</b> shows who shares the most talks with you. During the congress, <b>“So far”</b> only counts what has already happened.</p>`],
     ['link', 'share', 'Stored in the link', `
       <p>Your selection with times and notes lives <b>compressed in the page address</b>. There is no account and no server.</p>
       <ul>
@@ -2990,6 +3154,8 @@
       ['karte', 'map', 'Karte', `
         <p>Die <b>Karte</b> (im Menü) zeigt Hallen, Räume und Eingänge. Tippe auf einen Raum, um zu sehen, wo er liegt und was dort läuft. <b>„Weg von hier“</b> schätzt den Weg zu einem zweiten Raum. Räume in deinem Fahrplan und in den Talk-Details führen direkt zur Karte.</p>
         <p>Zoomen mit <b>+ / −</b> oder zwei Fingern. Ein gestrichelter Rand heißt: Lage nur ungefähr bekannt. Die Karte geht auch offline.</p>`],
+      ['statistik', 'chart', 'Statistik', `
+        <p>Die <b>Statistik</b> (im Menü) zählt deine Minuten pro Kategorie, Tag, Raum und Sprache zusammen. In einer Gruppe zeigt <b>Talk-Buddies</b>, wer die meisten Talks mit dir teilt. Während des Congress zählt <b>„Bis jetzt“</b> nur, was schon vorbei ist.</p>`],
       ['link', 'share', 'Gespeichert im Link', `
         <p>Deine Auswahl mit Zeiten und Notizen steckt <b>komprimiert in der Adresse</b> der Seite. Es gibt kein Konto und keinen Server.</p>
         <ul>
@@ -3078,6 +3244,7 @@
     else if (route.view === 'mein') renderMine();
     else if (route.view === 'gruppe') renderGroupView();
     else if (route.view === 'karte') renderMap();
+    else if (route.view === 'statistik') renderStats();
     else if (route.view === 'anleitung') renderHelp();
     else renderSpeakers();
     if (opts && opts.scroll) { if (route.view !== 'kalender') main.scrollTop = 0; }
@@ -3115,6 +3282,7 @@
     },
     'map-from': () => location.replace(hashFor(Object.assign({}, route, { von: route.o, o: null, e: null }))),
     'map-clear': () => location.replace(hashFor(Object.assign({}, route, { von: null, o: null, e: null }))),
+    'stat-range': (t) => { statPast = !!t.dataset.past; render(); },
     'map-in': () => zoomMap(1.6),
     'map-out': () => zoomMap(1 / 1.6),
     'list-day': (t) => { listState.day = t.dataset.day; renderList(); },
