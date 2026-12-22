@@ -1046,6 +1046,44 @@
     }
   }
 
+  // Kalender mit gedrückter Maustaste verschieben (für Mäuse ohne seitliches
+  // Scrollrad). Touch und Stift scrollen von selbst. Erst ab ein paar Pixeln gilt
+  // es als Ziehen – ein normaler Klick öffnet weiterhin den Talk.
+  (() => {
+    const main = $('#main');
+    const DRAG_PX = 5;
+    let pan = null, endedAt = 0;
+    const end = () => {
+      if (pan && pan.on) { endedAt = performance.now(); document.body.classList.remove('cal-pan'); }
+      pan = null;
+    };
+    main.addEventListener('pointerdown', (ev) => {
+      endedAt = 0;
+      if (ev.pointerType !== 'mouse' || ev.button !== 0 || !ev.target.closest('.cal-grid')) return;
+      pan = { x: ev.clientX, y: ev.clientY, left: main.scrollLeft, top: main.scrollTop, on: false };
+    });
+    window.addEventListener('pointermove', (ev) => {
+      if (!pan) return;
+      if (!(ev.buttons & 1)) { end(); return; }   // außerhalb des Fensters losgelassen
+      const dx = ev.clientX - pan.x, dy = ev.clientY - pan.y;
+      if (!pan.on) {
+        if (Math.hypot(dx, dy) < DRAG_PX) return;
+        pan.on = true;
+        document.body.classList.add('cal-pan');
+      }
+      main.scrollLeft = pan.left - dx;
+      main.scrollTop = pan.top - dy;
+    });
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    window.addEventListener('blur', end);
+    // Der Klick direkt nach dem Ziehen soll nichts öffnen oder auswählen
+    window.addEventListener('click', (ev) => {
+      if (endedAt && performance.now() - endedAt < 100) { ev.preventDefault(); ev.stopPropagation(); }
+      endedAt = 0;
+    }, true);
+  })();
+
   // ---------------------------------------------------------------- Liste
   const listState = { q: '', day: '', track: '', room: '', lang: '', mine: false, open: false };
   function renderList() {
@@ -2632,7 +2670,7 @@
     ['start', 'star', 'Picking talks', `
       <p>In the <b>calendar</b> (all halls side by side) or the <b>list</b>, tap <b>＋</b> on a talk. An orange tick shows it is selected. Tap again to remove it.</p>
       <ul>
-        <li>Switch the <b>day</b> at the top. Under <b>“Rooms”</b> you can hide halls. On the far right, <b>“No fixed room”</b> lists events whose location is still open or only described.</li>
+        <li>Switch the <b>day</b> at the top. Under <b>“Rooms”</b> you can hide halls. With a mouse, <b>click and drag</b> to move the calendar in any direction. On the far right, <b>“No fixed room”</b> lists events whose location is still open or only described.</li>
         <li><b>“Highlight mine only”</b> greys out everything else.</li>
         <li>In the list you can <b>search</b> by title, person or topic.</li>
         <li>If two selected talks overlap, they are marked <b>“Overlap”</b>.</li>
@@ -2700,7 +2738,7 @@
       ['start', 'star', 'Talks auswählen', `
         <p>Im <b>Kalender</b> (alle Säle nebeneinander) oder in der <b>Liste</b> tippst du bei einem Talk auf <b>＋</b>. Ein orangefarbener Haken zeigt: gewählt. Nochmal tippen entfernt ihn.</p>
         <ul>
-          <li>Oben wechselst du den <b>Tag</b>. Unter <b>„Räume“</b> blendest du Säle aus. Ganz rechts unter <b>„Ohne festen Raum“</b> stehen Events, deren Ort noch offen oder nur beschrieben ist.</li>
+          <li>Oben wechselst du den <b>Tag</b>. Unter <b>„Räume“</b> blendest du Säle aus. Mit der Maus verschiebst du den Kalender bei <b>gedrückter Taste</b> in alle Richtungen. Ganz rechts unter <b>„Ohne festen Raum“</b> stehen Events, deren Ort noch offen oder nur beschrieben ist.</li>
           <li><b>„Nur meine hervorheben“</b> graut alles andere aus.</li>
           <li>In der Liste kannst du nach Titel, Person oder Thema <b>suchen</b>.</li>
           <li>Überschneiden sich zwei gewählte Talks, steht <b>„Überschneidung“</b> daran.</li>
