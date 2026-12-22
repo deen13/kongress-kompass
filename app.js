@@ -7,6 +7,11 @@
 
   // ---------------------------------------------------------------- Konstanten
   const API_URL = 'https://api.events.ccc.de/congress/2026/schedule.json';
+  // Enthält auch Events ohne offiziellen Raum – die fehlen in schedule.json.
+  const ICAL_URL = 'https://api.events.ccc.de/congress/2026/ical/events/';
+  const EXTRA_KEY = 'fahrplan40c3:extra';
+  const EXTRA_MS = 30 * 60 * 1000;   // iCal höchstens so oft laden (ca. 1 MB)
+  const LOOSE = '*';                 // Kalenderspalte „Ohne festen Raum“
   const OFFICIAL_URL = 'https://fahrplan.events.ccc.de/congress/2026/fahrplan/';
   const REPO_URL = 'https://github.com/itaintarco/kongress-kompass';
   const STORE_KEY = 'fahrplan40c3:v1';
@@ -123,6 +128,9 @@
   // ---- Kompakte Kodierung für die URL (#…&p=…) -------------------------
   // Binär: Anzahl, dann pro Talk (nach ID sortiert) der Abstand zur vorigen
   // Talk-ID, Flags, optional komme/gehe (Minuten ab Beginn) und Notiz (UTF-8).
+  // Events ohne festen Raum haben keine Zahlen-ID. Sie folgen in einem zweiten
+  // Abschnitt: Anzahl, dann je 6 Byte vom Anfang der GUID, sonst wie oben.
+  // Ältere App-Versionen lesen nur den ersten Abschnitt und ignorieren den Rest.
   // Alle Zahlen als Varint (1 Byte bis 127). Danach deflate über den im Browser
   // eingebauten CompressionStream, falls das kürzer ist. Ergebnis: Base64url.
   //   p=1…  unkomprimiert   p=2…  deflate
@@ -148,6 +156,9 @@
     const m = /^id(\d+)$/.exec(key);
     return m ? +m[1] : null;
   }
+  // Events ohne Zahlen-ID: Schlüssel „u“ + die ersten 12 Hex-Zeichen der GUID
+  const shortOf = (guid) => String(guid || '').replace(/-/g, '').slice(0, 12).toLowerCase();
+  const looseHex = (key) => (/^u([0-9a-f]{12})$/.exec(key) || [])[1] || null;
   function packSel(sel) {
     const out = [];
     const v = (n) => { n = Math.max(0, Math.floor(n) || 0); while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128); } out.push(n); };
@@ -156,10 +167,7 @@
       .map(([k, s]) => ({ id: selKeyToId(k), s, e: data && data.byCode[k] }))
       .filter((x) => x.id !== null)
       .sort((x, y) => x.id - y.id);
-    v(entries.length);
-    let prev = 0;
-    for (const { id, s, e } of entries) {
-      v(id - prev); prev = id;
+    const body = (s, e) => {
       const a = s.a || 0;
       const l = s.l === null || s.l === undefined ? null : s.l;
       const partial = a > 0 || (l !== null && (!e || l < e.dur));
@@ -168,6 +176,18 @@
       v((partial ? 1 : 0) | (nb ? 2 : 0));
       if (partial) { v(a); v(l === null ? (e ? e.dur : 0) : l); }
       if (nb) { v(nb.length); for (const b of nb) out.push(b); }
+    };
+    v(entries.length);
+    let prev = 0;
+    for (const { id, s, e } of entries) { v(id - prev); prev = id; body(s, e); }
+    const loose = Object.keys(sel).filter((k) => selKeyToId(k) === null && looseHex(k)).sort();
+    if (loose.length) {
+      v(loose.length);
+      for (const k of loose) {
+        const hex = looseHex(k);
+        for (let i = 0; i < 12; i += 2) out.push(parseInt(hex.slice(i, i + 2), 16));
+        body(sel[k], data && data.byCode[k]);
+      }
     }
     return Uint8Array.from(out);
   }
@@ -176,16 +196,29 @@
     const v = () => { let n = 0, m = 1, b; do { if (i >= bytes.length) throw new Error('kurz'); b = bytes[i++]; n += (b & 127) * m; m *= 128; } while (b & 128); return n; };
     const dec = new TextDecoder();
     const sel = {};
-    const count = v();
-    let id = 0;
-    for (let c = 0; c < count; c++) {
-      id += v();
+    const body = () => {
       const f = v();
       let a = 0, l = null, note = '';
       if (f & 1) { a = v(); l = v(); }
       if (f & 2) { const len = v(); note = dec.decode(bytes.subarray(i, i + len)); i += len; }
+      return { a, l, note };
+    };
+    const count = v();
+    let id = 0;
+    for (let c = 0; c < count; c++) {
+      id += v();
       const e = data && data.byId[id];
-      sel[e ? e.code : 'id' + id] = { a, l, note };
+      sel[e ? e.code : 'id' + id] = body();
+    }
+    if (i < bytes.length) {
+      const nLoose = v();
+      for (let c = 0; c < nLoose; c++) {
+        if (i + 6 > bytes.length) throw new Error('kurz');
+        const hex = Array.from(bytes.subarray(i, i + 6), (b) => b.toString(16).padStart(2, '0')).join('');
+        i += 6;
+        const e = data && data.byShort[hex];   // hat inzwischen vielleicht einen Raum
+        sel[e ? e.code : 'u' + hex] = body();
+      }
     }
     return sel;
   }
@@ -354,8 +387,54 @@
 
   // ---------------------------------------------------------------- Daten
   let data = null;
+  let lastRaw = null;        // zuletzt benutzte schedule.json
+  let extra = loadExtra();   // Events, die nur im iCal-Export stehen
+  function loadExtra() {
+    try { const x = JSON.parse(localStorage.getItem(EXTRA_KEY)); return Array.isArray(x) ? x : []; } catch (e) { return []; }
+  }
+
+  // iCal-Export lesen: nur die Felder, die wir brauchen
+  function parseIcal(text) {
+    const unesc = (v) => v.replace(/\\([nN,;\\])/g, (_, c) => (c === 'n' || c === 'N' ? '\n' : c)).trim();
+    const time = (v) => { const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/.exec(v || ''); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : NaN; };
+    const out = [];
+    for (const block of text.replace(/\r?\n[ \t]/g, '').split(/^BEGIN:VEVENT\r?$/m).slice(1)) {
+      const f = {};
+      for (const line of block.split(/\r?\n/)) {
+        const m = /^([A-Z-]+)(?:;[^:]*)?:(.*)$/.exec(line);
+        if (m && !(m[1] in f)) f[m[1]] = m[2];
+      }
+      const start = time(f.DTSTART), end = time(f.DTEND);
+      if (!/^[0-9a-f-]{36}$/i.test(f.UID || '') || !Number.isFinite(start)) continue;
+      out.push({
+        guid: f.UID.toLowerCase(), title: unesc(f.SUMMARY || ''), start, end: end > start ? end : start,
+        place: unesc(f.LOCATION || ''), url: /^https:\/\//.test(f.URL || '') ? f.URL : '',
+        track: (f.CATEGORIES || '').split(',').map(unesc).filter((c) => c && c !== 'official')[0] || '',
+        description: unesc(f.DESCRIPTION || '').replace(/^Full details: \S+\s*(Description:\s*)?/, ''),
+      });
+    }
+    return out;
+  }
+  // Lädt die Events nach, die in schedule.json fehlen. true = es hat sich etwas geändert.
+  // Klappt das nicht, bleibt der letzte Stand.
+  async function refreshExtra(raw) {
+    try {
+      const res = await fetch(ICAL_URL, { cache: 'no-cache', signal: AbortSignal.timeout(15000) });
+      if (!res.ok) return false;
+      const all = parseIcal(await res.text());
+      if (!all.length) return false;
+      const known = new Set((raw.schedule.conference.days || []).flatMap((d) => Object.values(d.rooms || {}).flat().map((e) => e.guid)));
+      const next = all.filter((e) => !known.has(e.guid));
+      store.meta.extraAt = Date.now();
+      const changed = JSON.stringify(next) !== JSON.stringify(extra);
+      extra = next;
+      if (changed && !resetting) try { localStorage.setItem(EXTRA_KEY, JSON.stringify(extra)); } catch (e) { /* Speicher voll – egal */ }
+      return changed;
+    } catch (e) { return false; }
+  }
 
   function normalize(raw) {
+    lastRaw = raw;
     const c = raw.schedule.conference;
     const trackColor = {};
     (c.tracks || []).forEach((t) => { trackColor[t.name] = t.color; });
@@ -389,7 +468,7 @@
             guid: e.guid, code: e.code || String(e.id), id: e.id,
             title: e.title || L('Ohne Titel', 'Untitled'), subtitle: e.subtitle || '',
             start, end, dur: Math.round((end - start) / MIN),
-            room: roomName, day: d.index,
+            room: roomName, col: roomName, loose: false, open: false, day: d.index,
             track: e.track || '', color: trackColor[e.track] || '#94a3b8',
             type: e.type || '', language: e.language || '',
             abstract: e.abstract || '', description: e.description || '',
@@ -404,11 +483,31 @@
         }
       }
     }
+    // Events ohne festen Raum: eigene Spalte (col), als Ort der Freitext aus dem Hub
+    const inFeed = new Set(events.map((e) => e.guid));
+    const loose = days.length ? extra.filter((x) => !inFeed.has(x.guid)) : [];
+    if (loose.length) {
+      const r = { name: LOOSE, label: L('Ohne festen Raum', 'No fixed room'), slug: LOOSE, hall: '' };
+      rooms.push(r); roomByName[LOOSE] = r;
+    }
+    for (const x of loose) {
+      const open = !x.place || /^(t\.?\s?b\.?\s?[adc]\.?|\?+|-+)$/i.test(x.place);
+      const day = days.find((d) => x.start < d.end) || days[days.length - 1];
+      events.push({
+        guid: x.guid, code: 'u' + shortOf(x.guid), id: null,
+        title: x.title || L('Ohne Titel', 'Untitled'), subtitle: '',
+        start: x.start, end: x.end, dur: Math.round((x.end - x.start) / MIN),
+        room: open ? L('Ort noch offen', 'Location TBD') : x.place, col: LOOSE, loose: true, open, day: day.index,
+        track: x.track, color: trackColor[x.track] || '#94a3b8',
+        type: '', language: '', abstract: '', description: x.description, persons: [],
+        url: x.url, origin: '', links: [], doNotRecord: false,
+      });
+    }
     const roomIndex = (n) => rooms.findIndex((r) => r.name === n);
-    events.sort((a, b) => a.start - b.start || roomIndex(a.room) - roomIndex(b.room));
+    events.sort((a, b) => a.start - b.start || roomIndex(a.col) - roomIndex(b.col));
     const byGuid = {}, byCode = {};
-    const byId = {};
-    events.forEach((e) => { byGuid[e.guid] = e; byCode[e.code] = e; if (Number.isFinite(e.id)) byId[e.id] = e; });
+    const byId = {}, byShort = {};
+    events.forEach((e) => { byGuid[e.guid] = e; byShort[shortOf(e.guid)] = e; byCode[e.code] = e; if (Number.isFinite(e.id)) byId[e.id] = e; });
 
     const spk = new Map();
     events.forEach((e) => e.persons.forEach((p) => {
@@ -419,14 +518,34 @@
 
     return {
       title: c.title, acronym: c.acronym, version: raw.schedule.version,
-      rooms, roomByName, tracks: c.tracks || [], days, events, byGuid, byCode, byId, speakers,
+      rooms, roomByName, tracks: c.tracks || [], days, events, byGuid, byCode, byId, byShort, speakers,
     };
   }
 
+  // Bekommt oder verliert ein Event seinen Raum, ändert sich sein Schlüssel.
+  // Hier ziehen Auswahl, Zeiten und Notizen auf den neuen Schlüssel um.
+  function remapSel(sel, old) {
+    let changed = false;
+    for (const c of Object.keys(sel)) {
+      if (data.byCode[c]) continue;
+      const id = /^id(\d+)$/.exec(c);
+      const was = old && old.byCode[c];
+      const e = (id && data.byId[id[1]]) || (looseHex(c) && data.byShort[looseHex(c)]) || (was && data.byGuid[was.guid]);
+      if (!e) continue;
+      if (!sel[e.code]) sel[e.code] = sel[c];
+      delete sel[c];
+      changed = true;
+    }
+    return changed;
+  }
   function setData(raw) {
+    const old = data;
     data = normalize(raw);
+    const moved = remapSel(store.sel, old);
+    Object.values(members).forEach((m) => remapSel(m.sel, old));
     if (!data.days.some((d) => d.index === route.day)) route.day = defaultDay();
     withDur();
+    if (moved) save();
     render();
   }
 
@@ -438,9 +557,12 @@
       const json = await res.json();
       if (!json.schedule || !json.schedule.conference) throw new Error('Unbekanntes Format');
       try { if (!resetting) localStorage.setItem(CACHE_KEY, JSON.stringify(json)); } catch (e) { /* Speicher voll – egal */ }
-      store.meta.fetchedAt = Date.now(); save();
-      const changed = !data || data.version !== json.schedule.version;
-      if (changed) {
+      store.meta.fetchedAt = Date.now();
+      const newVersion = !data || data.version !== json.schedule.version;
+      const due = manual || newVersion || Date.now() - (store.meta.extraAt || 0) > EXTRA_MS;
+      const newExtra = due ? await refreshExtra(json) : false;
+      save();
+      if (newVersion || newExtra) {
         const hadData = !!data;
         setData(json);
         if (hadData) toast(L('Fahrplan aktualisiert', 'Schedule updated'));
@@ -784,21 +906,35 @@
     const day = data.days.find((d) => d.index === route.day) || data.days[0];
     route.day = day.index;
     const dayEvents = data.events.filter((e) => e.day === day.index);
-    const usedRooms = data.rooms.filter((r) => dayEvents.some((e) => e.room === r.name));
+    const usedRooms = data.rooms.filter((r) => dayEvents.some((e) => e.col === r.name));
     const hidden = store.settings.hiddenRooms || [];
     let rooms = usedRooms.filter((r) => !hidden.includes(r.name));
     if (!rooms.length) rooms = usedRooms;
     const roomCol = {};
     rooms.forEach((r, i) => { roomCol[r.name] = i + 2; });
-    const visible = dayEvents.filter((e) => roomCol[e.room]);
+    const visible = dayEvents.filter((e) => roomCol[e.col]);
     const conflicts = conflictMap();
     const onlyMine = store.settings.onlyMine;
 
     const half = 30 * MIN;
+    // Mehrtägige Events ohne Raum am Tagesende abschneiden
+    const endOf = (e) => (e.loose ? Math.min(e.end, Math.max(day.end, e.start + half)) : e.end);
     const t0 = Math.floor(Math.min(...visible.map((e) => e.start)) / half) * half;
-    const t1 = Math.ceil(Math.max(...visible.map((e) => e.end)) / half) * half;
+    const t1 = Math.ceil(Math.max(...visible.map(endOf)) / half) * half;
     const slices = Math.max(1, Math.round((t1 - t0) / (SLICE * MIN)));
     const rowOf = (ms) => 2 + Math.round((ms - t0) / (SLICE * MIN));
+
+    const rowEnd = (e) => Math.max(rowOf(endOf(e)), rowOf(e.start) + 1);
+    // „Ohne festen Raum“: Gleichzeitiges nebeneinander, dafür so viele Spuren wie nötig
+    const lane = {}, laneEnd = [];
+    visible.filter((e) => e.loose).forEach((e) => {   // schon nach Beginn sortiert
+      let i = laneEnd.findIndex((r) => r <= rowOf(e.start));
+      if (i < 0) i = laneEnd.length;
+      laneEnd[i] = rowEnd(e);
+      lane[e.guid] = i;
+    });
+    const nLanes = Math.max(1, laneEnd.length);
+    const nCols = rooms.length + (roomCol[LOOSE] ? nLanes - 1 : 0);
 
     const dayTabs = data.days.map((d) => {
       const on = d.index === day.index;
@@ -811,15 +947,15 @@
       const off = hidden.includes(r.name);
       return `<button type="button" data-action="room" data-room="${esc(r.name)}" class="shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${off
         ? 'border-dashed border-slate-300 text-slate-400 dark:border-ink-700 dark:text-slate-500'
-        : 'border-slate-300 bg-slate-100 text-slate-700 dark:border-ink-700 dark:bg-ink-850 dark:text-slate-200'}">${esc(r.name)}</button>`;
+        : 'border-slate-300 bg-slate-100 text-slate-700 dark:border-ink-700 dark:bg-ink-850 dark:text-slate-200'}">${esc(r.label || r.name)}</button>`;
     }).join('');
 
     const cells = [];
     // Kopfzeile mit Räumen
     cells.push(`<div class="sticky top-0 left-0 z-40 border-b border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-950" style="grid-row:1;grid-column:1"></div>`);
     rooms.forEach((r) => {
-      cells.push(`<div class="sticky top-0 z-30 flex flex-col items-center justify-center border-b border-slate-200 bg-white/95 px-1 text-center backdrop-blur dark:border-ink-800 dark:bg-ink-950/95" style="grid-row:1;grid-column:${roomCol[r.name]}">
-        <span class="w-full truncate text-sm font-semibold">${esc(r.name)}</span>
+      cells.push(`<div class="sticky top-0 z-30 flex flex-col items-center justify-center border-b border-slate-200 bg-white/95 px-1 text-center backdrop-blur dark:border-ink-800 dark:bg-ink-950/95" style="grid-row:1;grid-column:${roomCol[r.name]}${r.name === LOOSE ? ` / span ${nLanes}` : ''}">
+        <span class="w-full truncate text-sm font-semibold">${esc(r.label || r.name)}</span>
         ${r.hall ? `<span class="w-full truncate text-[11px] text-slate-500 dark:text-slate-400">${esc(r.hall)}</span>` : ''}</div>`);
     });
     // Zeitleiste und Linien
@@ -840,7 +976,7 @@
         class="group relative z-10 m-px flex min-w-0 overflow-hidden rounded-md border text-left shadow-xs transition-[box-shadow,opacity] hover:z-20 hover:shadow-md cursor-pointer
           ${sel ? 'border-orange-500 ring-1 ring-orange-500 bg-orange-50 dark:bg-orange-500/10' : 'border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-900'}
           ${fade ? 'opacity-30 hover:opacity-100' : ''}"
-        style="grid-row:${rowOf(e.start)} / ${Math.max(rowOf(e.end), rowOf(e.start) + 1)};grid-column:${roomCol[e.room]}">
+        style="grid-row:${rowOf(e.start)} / ${rowEnd(e)};grid-column:${roomCol[e.col] + (lane[e.guid] || 0)}">
         <div class="hidden w-[4.25rem] shrink-0 flex-col gap-0.5 px-2 py-2 text-sm leading-tight tabular-nums text-slate-900 xl:flex" style="background:${e.color}">
           <span class="font-semibold">${hm(e.start)}</span><span class="opacity-80">${durLabel(e.dur)}</span>
         </div>
@@ -853,6 +989,7 @@
             </div>
             ${toggleButton(e)}
           </div>
+          ${e.loose ? `<p class="line-clamp-2 text-xs leading-snug text-slate-600 dark:text-slate-400">${icon('pin', 'size-3 inline')} ${esc(e.room)}</p>` : ''}
           ${e.persons.length ? `<p class="line-clamp-2 text-xs leading-snug text-slate-600 dark:text-slate-400">${speakersLine(e)}</p>` : ''}
           <div class="mt-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
             ${trackPill(e)}
@@ -873,7 +1010,7 @@
     const mineToday = myEvents().filter((e) => e.day === day.index).length;
     const nowCard = renderNowCard(true);
     $('#view').innerHTML = `
-      <div class="cal-wrap" style="width:max(100%, calc(3.25rem + ${rooms.length} * 9.5rem))">
+      <div class="cal-wrap" style="width:max(100%, calc(3.25rem + ${nCols} * 9.5rem))">
       <div class="cal-head z-40 border-b border-slate-200 bg-white px-3 pt-3 pb-3 sm:px-5 sm:pt-5 dark:border-ink-800 dark:bg-ink-950" style="width:${$('#main').clientWidth}px">
         <div class="flex flex-wrap items-end gap-x-3 gap-y-1">
           <h1 class="text-xl font-bold sm:text-2xl">${esc(day.label)}</h1>
@@ -889,7 +1026,7 @@
           <div class="flex w-full flex-wrap items-center gap-1.5"><span class="mr-0.5 text-xs text-slate-500 dark:text-slate-400">${L('Räume', 'Rooms')}:</span>${roomChips}</div>
         </div>
       </div>
-      <div class="cal-grid pb-24 lg:pb-8" style="grid-template-columns:3.25rem repeat(${rooms.length}, minmax(9.5rem, 1fr));grid-template-rows:3rem repeat(${slices}, minmax(0.45rem, auto));min-width:calc(3.25rem + ${rooms.length} * 9.5rem)">
+      <div class="cal-grid pb-24 lg:pb-8" style="grid-template-columns:3.25rem repeat(${nCols}, minmax(9.5rem, 1fr));grid-template-rows:3rem repeat(${slices}, minmax(0.45rem, auto));min-width:calc(3.25rem + ${nCols} * 9.5rem)">
         ${cells.join('')}
       </div>
       </div>`;
@@ -943,7 +1080,7 @@
         </div>
         <div class="${listState.open ? 'grid' : 'hidden'} mt-3 grid-cols-2 gap-2 sm:mt-2 sm:grid sm:grid-cols-3">
           <div class="col-span-2 sm:col-span-1">${sel('track', 'Track', L('Alle Tracks', 'All tracks'), data.tracks.map((t) => [t.name, t.name]))}</div>
-          ${sel('room', L('Raum', 'Room'), L('Alle Räume', 'All rooms'), data.rooms.filter((r) => data.events.some((e) => e.room === r.name)).map((r) => [r.name, r.name]))}
+          ${sel('room', L('Raum', 'Room'), L('Alle Räume', 'All rooms'), data.rooms.filter((r) => data.events.some((e) => e.col === r.name)).map((r) => [r.name, r.label || r.name]))}
           ${sel('lang', L('Sprache', 'Language'), L('Alle', 'All'), langs.map((l) => [l, l.toUpperCase()]))}
         </div>
         ${anyFilter ? `<button type="button" data-action="list-reset" class="mt-2 text-xs font-medium text-orange-600 underline underline-offset-2 dark:text-orange-400">${L('Alle Filter zurücksetzen', 'Reset all filters')}</button>` : ''}
@@ -957,7 +1094,7 @@
     const res = data.events.filter((e) => {
       if (listState.day && String(e.day) !== listState.day) return false;
       if (listState.track && e.track !== listState.track) return false;
-      if (listState.room && e.room !== listState.room) return false;
+      if (listState.room && e.col !== listState.room) return false;
       if (listState.lang && !e.language.split(',').map((s) => s.trim()).includes(listState.lang)) return false;
       if (listState.mine && !isSel(e.guid)) return false;
       if (terms.length) {
@@ -1141,16 +1278,18 @@
           const prev = items[i - 1];
           const pw = win(prev);
           const gap = Math.round((w.from - pw.to) / MIN);
-          const roomChange = prev.room !== e.room;
+          const open = prev.open || e.open;   // Ort unbekannt → keine Aussage über den Weg
+          const roomChange = open || prev.room !== e.room;
           const hall = data.roomByName[e.room]?.hall ? ` (${esc(data.roomByName[e.room].hall)})` : '';
+          const move = open ? L('Ort noch offen', 'Location TBD') : `${L('Raumwechsel', 'Room change')} ${esc(prev.room)} → <strong>${esc(e.room)}</strong>${hall}`;
           if (gap < 0) {
-            const where = roomChange ? `${L('Raumwechsel', 'Room change')} ${esc(prev.room)} → <strong>${esc(e.room)}</strong>${hall}` : `${L('im selben Raum', 'same room')} <strong>${esc(e.room)}</strong>`;
+            const where = roomChange ? move : `${L('im selben Raum', 'same room')} <strong>${esc(e.room)}</strong>`;
             rows.push(gapRow('alert', L(`Überschneidung: ${-gap} min – entscheiden oder um <strong>${hm(w.from)}</strong> früher gehen · ${where}`, `Overlap: ${-gap} min – decide, or leave early at <strong>${hm(w.from)}</strong> · ${where}`), 'text-red-600 dark:text-red-400'));
           } else if (gap > 0 || roomChange) {
             const txt = [];
             if (gap > 0) txt.push(gap >= 60 ? L(`${durLabel(gap)} frei`, `${durLabel(gap)} free`) : L(`${gap} min Pause`, `${gap} min break`));
-            if (roomChange) txt.push(`${L('Raumwechsel', 'Room change')} ${esc(prev.room)} → <strong>${esc(e.room)}</strong>${hall}`);
-            const tight = roomChange && gap < 10;
+            if (roomChange) txt.push(move);
+            const tight = roomChange && !open && gap < 10;
             rows.push(gapRow(gap >= 45 ? 'coffee' : 'arrow', txt.join(' · ') + (tight ? L(' – knapp!', ' – tight!') : ''), tight ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'));
           } else {
             rows.push(gapRow('arrow', L('Direkt im selben Raum weiter', 'Straight on in the same room'), 'text-slate-500 dark:text-slate-400'));
@@ -2488,7 +2627,7 @@
     ['start', 'star', 'Picking talks', `
       <p>In the <b>calendar</b> (all halls side by side) or the <b>list</b>, tap <b>＋</b> on a talk. An orange tick shows it is selected. Tap again to remove it.</p>
       <ul>
-        <li>Switch the <b>day</b> at the top. Use the room buttons to hide halls.</li>
+        <li>Switch the <b>day</b> at the top. Use the room buttons to hide halls. On the far right, <b>“No fixed room”</b> lists events whose location is still open or only described.</li>
         <li><b>“Highlight mine only”</b> greys out everything else.</li>
         <li>In the list you can <b>search</b> by title, person or topic.</li>
         <li>If two selected talks overlap, they are marked <b>“Overlap”</b>.</li>
@@ -2556,7 +2695,7 @@
       ['start', 'star', 'Talks auswählen', `
         <p>Im <b>Kalender</b> (alle Säle nebeneinander) oder in der <b>Liste</b> tippst du bei einem Talk auf <b>＋</b>. Ein orangefarbener Haken zeigt: gewählt. Nochmal tippen entfernt ihn.</p>
         <ul>
-          <li>Oben wechselst du den <b>Tag</b>. Mit den Raum-Knöpfen blendest du Säle aus.</li>
+          <li>Oben wechselst du den <b>Tag</b>. Mit den Raum-Knöpfen blendest du Säle aus. Ganz rechts unter <b>„Ohne festen Raum“</b> stehen Events, deren Ort noch offen oder nur beschrieben ist.</li>
           <li><b>„Nur meine hervorheben“</b> graut alles andere aus.</li>
           <li>In der Liste kannst du nach Titel, Person oder Thema <b>suchen</b>.</li>
           <li>Überschneiden sich zwei gewählte Talks, steht <b>„Überschneidung“</b> daran.</li>

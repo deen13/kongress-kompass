@@ -105,6 +105,7 @@ Routing is hash-based, `#/<view>?day=&e=&p=`. Views: `kalender`, `liste`, `mein`
 ## Schedule data
 
 - Source: `https://api.events.ccc.de/congress/2026/schedule.json`
+- Events without an official room are missing there. They come from `https://api.events.ccc.de/congress/2026/ical/events/` (matched by GUID, at most every 30 min) and appear in the calendar column “Ohne festen Raum”. The API docs list authentication for this endpoint, but it currently answers without; if it fails, the last loaded state stays.
 - Fetched on start, then every 10 min
 - Fallback chain: network → `localStorage` → `data/schedule.js`
 
@@ -124,6 +125,7 @@ prefix: 1 = raw, 2 = deflate
 ```
 
 Per talk: ID delta to the previous ID, flags, optional arrive/leave (minutes from start), note (UTF-8).
+Events without an official room have no numeric ID. They follow in an optional second section: count, then per event the first 6 bytes of the GUID, flags, times and note as above. Versions before 59 ignore that section.
 Rule of thumb: 31 talks with notes ≈ 100 characters. The legacy format `t=CODE~arrive~leave~note,…` is still read.
 
 ---
@@ -192,7 +194,7 @@ Triggers: `visibilitychange` (at most every 2 min), `online`, 8 s after start, e
 
 ### Release
 
-1. In `index.html`, set `window.APP_VERSION` **and** all three `?v=` (`data/schedule.js`, `app.js`, `group.js`) to the same new number (currently `58`).
+1. In `index.html`, set `window.APP_VERSION` **and** all three `?v=` (`data/schedule.js`, `app.js`, `group.js`) to the same new number (currently `59`).
 2. Upload the changed files (or push, for GitHub Pages).
 
 New file names → no stale browser or CDN cache; `sw.js?v=N` registers again.
