@@ -72,8 +72,8 @@
     /* Nur sehr lange Wörter trennen, sonst ganze Wörter umbrechen */
     @supports (hyphenate-limit-chars: 16 6 6) { .cal-title { hyphens: auto; hyphenate-limit-chars: 16 6 6; } }
     .cal-grid { display: grid; position: relative; }
-    /* Mit der Maus verschiebbar (siehe app.js) */
-    @media (hover: hover) and (pointer: fine) { .cal-grid { cursor: grab; -webkit-user-select: none; user-select: none; } }
+    /* Zwischen den Talks mit der Maus verschiebbar (siehe app.js), Text auf Talks markierbar */
+    @media (hover: hover) and (pointer: fine) { .cal-grid { cursor: grab; -webkit-user-select: none; user-select: none; } .cal-grid [data-open] { -webkit-user-select: text; user-select: text; } }
     body.cal-pan, body.cal-pan * { cursor: grabbing !important; }
     #status-strip { position: fixed; top: 0; left: 0; right: 0; height: calc(env(safe-area-inset-top) + 1px); background: #ffffff; z-index: 200; pointer-events: none; }
     .dark #status-strip { background: #0a0e1a; }
