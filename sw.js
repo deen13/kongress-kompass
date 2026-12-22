@@ -20,6 +20,7 @@ const CORE = [
   `app.js?v=${V}`,
   `group.js?v=${V}`,
   `data/schedule.js?v=${V}`,
+  `data/venue.js?v=${V}`,
   'manifest.webmanifest',
   'icon.svg',
 ];

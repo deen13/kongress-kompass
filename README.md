@@ -36,6 +36,7 @@ Group sync works on the demo too: **Group → Create group** creates your own en
 | Calendar | Rooms as columns, days, room filter, “now” line, highlight own talks |
 | List | Full-text search, filters day / track / room / language / “only mine” |
 | My schedule | Talks per day, now / next, breaks, room changes, overlaps with “where to go” |
+| Map | Vector map of the venue: tap a room for its location and what is on, estimated walking time between rooms |
 | Times | Arrive / leave per talk, notes |
 | Plan link | Selection compressed into the URL fragment (`p=`) |
 | Groups | Several groups at once, one plan per person, combined plan per group or for all, person filter, “only shared talks”, status per group |
@@ -85,6 +86,7 @@ app.js                App logic, routing, rendering (no framework)
 group.js              Nostr sync (ES module)
 sw.js                 Service worker
 data/schedule.js      Copy of the schedule (fallback)
+data/venue.js         Halls, rooms and paths for the map and walking times
 manifest.webmanifest  PWA manifest
 icon.svg              App icon
 .nojekyll             GitHub Pages: no Jekyll processing
@@ -98,7 +100,7 @@ External resources (loaded at runtime):
 | [`nostr-tools@2`](https://github.com/nbd-wtf/nostr-tools) | esm.sh | when a group is used |
 | [`qrcode-generator@1.4.4`](https://github.com/kazuhikoarase/qrcode-generator) | esm.sh | for the QR code |
 
-Routing is hash-based, `#/<view>?day=&e=&p=`. Views: `kalender`, `liste`, `mein`, `gruppe`, `vortragende`, `anleitung`.
+Routing is hash-based, `#/<view>?day=&e=&p=`. Views: `kalender`, `liste`, `mein`, `gruppe`, `vortragende`, `karte`, `anleitung`. The map also takes `o=<place>` and `von=<place>` (start of a route).
 
 ---
 
@@ -114,6 +116,16 @@ Refresh the fallback:
 ```bash
 { printf 'window.FAHRPLAN_FALLBACK = '; curl -sL https://api.events.ccc.de/congress/2026/schedule.json; printf ';\n'; } > data/schedule.js
 ```
+
+---
+
+## Venue data
+
+`data/venue.js` holds hall outlines, rooms and the path network. The drawing is our own simplified one, based on room plan v4.1 and the room list on the congress website.
+
+- **Room moved or renamed:** edit its entry in `places`; `names` lists further spellings used in the schedule. Rooms without an entry work as before, just without a map link.
+- **Walking times** are estimates from the path length plus time per floor. Adjust them in `WALK`.
+- “tight!” in My schedule: break shorter than the walk plus 3 min, or under 10 min if a location is unknown.
 
 ---
 
