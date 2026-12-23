@@ -1556,18 +1556,8 @@
     const miss = missing();
     const states = myStates();
     const t = now();
-    // Zeit im Saal: ohne Alternativen, gleichzeitige Optionen nur einmal
-    let totalMin = 0, seen = -Infinity;
-    goingEvents().forEach((e) => { const w = win(e); totalMin += Math.max(0, w.to - Math.max(w.from, seen)) / MIN; seen = Math.max(seen, w.to); });
     const skipped = list.filter((e) => states[e.guid].st === 'skip');
     const dayUnits = data.days.map((d) => planUnits(list.filter((e) => e.day === d.index && !skipped.includes(e)), states));
-    const nOpen = dayUnits.flat().filter((u) => u.open).length;
-
-    const stat = (value, label, cls = '') => `
-      <div class="rounded-xl border border-slate-200 bg-white p-3 dark:border-ink-800 dark:bg-ink-900">
-        <div class="whitespace-nowrap text-xl font-bold tabular-nums sm:text-2xl ${cls}">${value}</div>
-        <div class="text-xs text-slate-500 dark:text-slate-400">${label}</div>
-      </div>`;
 
     const daySections = data.days.map((d, di) => {
       const items = list.filter((e) => e.day === d.index);
@@ -1675,12 +1665,6 @@
             ${list.length || miss.length ? `<button type="button" data-action="clear" class="${btnGhost} py-1.5 text-red-600 dark:text-red-400" title="${L('Alles entfernen', 'Remove all')}">${icon('trash', 'size-4')}</button>` : ''}
           </div>
         </div>
-        ${list.length ? `<div class="mt-4 grid grid-cols-3 gap-2">
-          ${stat(list.length, 'Talks')}
-          ${stat(durLabel(Math.round(totalMin)), L('im Saal', 'in the hall'))}
-          ${stat(nOpen, nOpen === 1 ? L('Zeit noch offen', 'slot open') : L('Zeiten noch offen', 'slots open'), nOpen ? 'text-orange-600 dark:text-orange-400' : '')}
-        </div>
-        <a href="${hashFor({ view: 'statistik' })}" class="no-print mt-2 inline-flex items-center gap-1.5 text-sm font-medium text-orange-600 underline underline-offset-2 dark:text-orange-400">${icon('chart', 'size-4')}${L('Mehr Statistik', 'More statistics')}</a>` : ''}
         ${list.length ? `<div class="mt-3">${renderNowCard(false)}</div>` : ''}
         ${appWelcome()}
         ${renderGroupCard(true)}
@@ -2018,6 +2002,10 @@
       if (!way) walk.unknown++;
       else if (way.min) { walk.min += way.min; walk.n++; }
     });
+    // Gemerkt: auch Alternativen und Übersprungenes. Offen: Zeiten ohne Entscheidung
+    const saved = myEvents().filter((e) => win(e).from < until);
+    const active = saved.filter((e) => states[e.guid].st !== 'skip');
+    const open = data.days.flatMap((d) => planUnits(active.filter((e) => e.day === d.index), states)).filter((u) => u.open).length;
     // Gemeinsam heißt: gleicher Talk und zur selben Zeit im Saal
     const buddies = Object.entries(members).map(([pk, m]) => {
       const r = { pk, name: m.name, gid: m.gid, n: 0, min: 0 };
@@ -2030,7 +2018,7 @@
       return r;
     }).sort((a, b) => b.n - a.n || b.min - a.min || a.name.localeCompare(b.name, LANG));
     return {
-      n: items.length, total, overlap: total - real, longest, walk, buddies,
+      n: items.length, saved: saved.length, open, total, real, longest, walk, buddies,
       tracks: sum(statCategory), rooms: sum((e) => e.open ? '' : e.room), days: sum((e) => e.day), langs: sum((e) => langLabel(e.language)),
     };
   }
@@ -2096,9 +2084,11 @@
             sub: [b.n ? L(`${minText(b.min)} zusammen`, `${minText(b.min)} together`) : L('noch nichts gemeinsam', 'nothing in common yet'), gs.list.length > 1 && gById(b.gid) ? esc(gLabel(gById(b.gid))) : ''].filter(Boolean).join(' · '),
           })), buddyTop);
       body = `
-        <div class="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-4">
-          ${tile(L('Zeit in Talks', 'Time in talks'), durLabel(Math.round(s.total)), minText(s.total) + (s.overlap >= 1 ? L(`, davon ${minText(s.overlap)} doppelt belegt`, `, ${minText(s.overlap)} of it double-booked`) : ''))}
-          ${tile('Talks', s.n, L(`im Schnitt ${minText(s.total / s.n)}`, `${minText(s.total / s.n)} on average`))}
+        <div class="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-3">
+          ${tile(L('Zeit in Talks', 'Time in talks'), durLabel(Math.round(s.total)), minText(s.total))}
+          ${tile(L('Im Saal', 'In the hall'), durLabel(Math.round(s.real)), s.total - s.real >= 1 ? L(`${minText(s.total - s.real)} doppelt belegt, hier nur einmal gezählt`, `${minText(s.total - s.real)} double-booked, counted once here`) : L('nichts doppelt belegt', 'nothing double-booked'))}
+          ${tile('Talks', s.n, L(`im Schnitt ${minText(s.total / s.n)}`, `${minText(s.total / s.n)} on average`) + (s.saved > s.n ? L(`, ${s.saved} gemerkt`, `, ${s.saved} saved`) : ''))}
+          ${tile(L('Noch offen', 'Still open'), s.open, s.open === 1 ? L('Zeit ohne Entscheidung', 'slot without a pick') : L('Zeiten ohne Entscheidung', 'slots without a pick'))}
           ${tile(L('Zu Fuß unterwegs', 'Walking'), w.n || !w.unknown ? `${w.n ? L('ca. ', 'approx. ') : ''}${durLabel(w.min)}` : '–', L(`${w.n} ${w.n === 1 ? 'Weg' : 'Wege'} zwischen Räumen`, `${w.n} ${w.n === 1 ? 'walk' : 'walks'} between rooms`) + (w.unknown ? L(`, ${w.unknown} unbekannt`, `, ${w.unknown} unknown`) : ''))}
           ${tile(L('Längste Strecke am Stück', 'Longest stretch'), durLabel(Math.round((s.longest.to - s.longest.from) / MIN)), L(`ohne ${STAT_BREAK} min Pause, ${esc(data.days.find((d) => s.longest.from < d.end)?.weekday || '')} ab ${hm(s.longest.from)}`, `without a ${STAT_BREAK} min break, ${esc(data.days.find((d) => s.longest.from < d.end)?.weekday || '')} from ${hm(s.longest.from)}`))}
         </div>
@@ -3389,7 +3379,7 @@
       <p>The <b>Map</b> (in the menu) shows halls, rooms and entrances. Tap a room to see where it is and what is on there. <b>“Route from here”</b> estimates the walk to a second room. Rooms in your schedule and in the talk details link to the map.</p>
       <p>Zoom with <b>+ / −</b> or two fingers. A dashed outline means the position is only approximate. The map also works offline.</p>`],
     ['statistik', 'chart', 'Statistics', `
-      <p><b>Statistics</b> (in the menu) adds up your minutes per category, day, room and language. In a group, <b>Talk buddies</b> shows who shares the most talks with you. During the congress, <b>“So far”</b> only counts what has already happened.</p>`],
+      <p><b>Statistics</b> (in the menu) adds up your minutes per category, day, room and language, and shows how many slots are still open. In a group, <b>Talk buddies</b> shows who shares the most talks with you. During the congress, <b>“So far”</b> only counts what has already happened.</p>`],
     ['link', 'share', 'Stored in the link', `
       <p>Your selection with times and notes lives <b>compressed in the page address</b>. There is no account and no server.</p>
       <ul>
@@ -3467,7 +3457,7 @@
         <p>Die <b>Karte</b> (im Menü) zeigt Hallen, Räume und Eingänge. Tippe auf einen Raum, um zu sehen, wo er liegt und was dort läuft. <b>„Weg von hier“</b> schätzt den Weg zu einem zweiten Raum. Räume in deinem Fahrplan und in den Talk-Details führen direkt zur Karte.</p>
         <p>Zoomen mit <b>+ / −</b> oder zwei Fingern. Ein gestrichelter Rand heißt: Lage nur ungefähr bekannt. Die Karte geht auch offline.</p>`],
       ['statistik', 'chart', 'Statistik', `
-        <p>Die <b>Statistik</b> (im Menü) zählt deine Minuten pro Kategorie, Tag, Raum und Sprache zusammen. In einer Gruppe zeigt <b>Talk-Buddies</b>, wer die meisten Talks mit dir teilt. Während des Congress zählt <b>„Bis jetzt“</b> nur, was schon vorbei ist.</p>`],
+        <p>Die <b>Statistik</b> (im Menü) zählt deine Minuten pro Kategorie, Tag, Raum und Sprache zusammen und zeigt, wie viele Zeiten noch offen sind. In einer Gruppe zeigt <b>Talk-Buddies</b>, wer die meisten Talks mit dir teilt. Während des Congress zählt <b>„Bis jetzt“</b> nur, was schon vorbei ist.</p>`],
       ['link', 'share', 'Gespeichert im Link', `
         <p>Deine Auswahl mit Zeiten und Notizen steckt <b>komprimiert in der Adresse</b> der Seite. Es gibt kein Konto und keinen Server.</p>
         <ul>
