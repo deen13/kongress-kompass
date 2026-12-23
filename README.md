@@ -139,7 +139,7 @@ prefix: 1 = raw, 2 = deflate
 
 Per talk: ID delta to the previous ID, flags (1 = times, 2 = note, 4 = picked), optional arrive/leave (minutes from start), note (UTF-8).
 Versions before 61 ignore the “picked” flag and drop it when they save.
-Events without an official room have no numeric ID. They follow in an optional second section: count, then per event the first 6 bytes of the GUID, flags, times and note as above. Versions before 59 ignore that section.
+Events without an official room have no numeric ID, and the dates of a repeated event share one. Both follow in an optional second section: count, then per event the first 6 bytes of the GUID, flags, times and note as above. Versions before 59 ignore that section.
 Rule of thumb: 31 talks with notes ≈ 100 characters. The legacy format `t=CODE~arrive~leave~note,…` is still read.
 
 ---

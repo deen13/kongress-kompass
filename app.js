@@ -131,7 +131,7 @@
   // Binär: Anzahl, dann pro Talk (nach ID sortiert) der Abstand zur vorigen
   // Talk-ID, Flags, optional komme/gehe (Minuten ab Beginn) und Notiz (UTF-8).
   // Flags: 1 = komme/gehe, 2 = Notiz, 4 = festgelegt (ältere Versionen übergehen das).
-  // Events ohne festen Raum haben keine Zahlen-ID. Sie folgen in einem zweiten
+  // Events ohne festen Raum und wiederholte Events haben keine (eindeutige) Zahlen-ID. Sie folgen in einem zweiten
   // Abschnitt: Anzahl, dann je 6 Byte vom Anfang der GUID, sonst wie oben.
   // Ältere App-Versionen lesen nur den ersten Abschnitt und ignorieren den Rest.
   // Alle Zahlen als Varint (1 Byte bis 127). Danach deflate über den im Browser
@@ -510,8 +510,19 @@
     }
     const roomIndex = (n) => rooms.findIndex((r) => r.name === n);
     events.sort((a, b) => a.start - b.start || roomIndex(a.col) - roomIndex(b.col));
+    // Wiederholte Events teilen sich Code und ID. Jeder Termin bekommt darum einen
+    // eigenen Schlüssel aus der GUID, wie Events ohne Raum. Alte Links und Pläne
+    // kennen nur Code oder ID: Die führen wie bisher zum letzten Termin.
     const byGuid = {}, byCode = {};
-    const byId = {}, byShort = {};
+    const byId = {}, byShort = {}, byOldCode = {};
+    const perCode = {};
+    events.forEach((e) => { perCode[e.code] = (perCode[e.code] || 0) + 1; });
+    events.forEach((e) => {
+      if (perCode[e.code] < 2) return;
+      byOldCode[e.code] = e;
+      if (Number.isFinite(e.id)) byId[e.id] = e;
+      e.code = 'u' + shortOf(e.guid); e.id = null;
+    });
     events.forEach((e) => { byGuid[e.guid] = e; byShort[shortOf(e.guid)] = e; byCode[e.code] = e; if (Number.isFinite(e.id)) byId[e.id] = e; });
 
     const spk = new Map();
@@ -523,7 +534,7 @@
 
     return {
       title: c.title, acronym: c.acronym, version: raw.schedule.version,
-      rooms, roomByName, tracks: c.tracks || [], days, events, byGuid, byCode, byId, byShort, speakers,
+      rooms, roomByName, tracks: c.tracks || [], days, events, byGuid, byCode, byId, byShort, byOldCode, speakers,
     };
   }
 
@@ -535,7 +546,7 @@
       if (data.byCode[c]) continue;
       const id = /^id(\d+)$/.exec(c);
       const was = old && old.byCode[c];
-      const e = (id && data.byId[id[1]]) || (looseHex(c) && data.byShort[looseHex(c)]) || (was && data.byGuid[was.guid]);
+      const e = data.byOldCode[c] || (id && data.byId[id[1]]) || (looseHex(c) && data.byShort[looseHex(c)]) || (was && data.byGuid[was.guid]);
       if (!e) continue;
       if (!sel[e.code]) sel[e.code] = sel[c];
       delete sel[c];
@@ -2195,7 +2206,7 @@
     let unknown = 0;
     for (const it of items) {
       const ref = typeof it === 'string' ? { guid: it, code: it } : (it || {});
-      const e = data.byGuid[ref.guid] || data.byCode[ref.code] || data.byGuid[ref.id] || data.byCode[ref.id];
+      const e = data.byGuid[ref.guid] || data.byCode[ref.code] || data.byOldCode[ref.code] || data.byGuid[ref.id] || data.byCode[ref.id];
       if (!e) {
         const code = typeof ref.code === 'string' && /^[A-Za-z0-9_-]+$/.test(ref.code) ? ref.code : null;
         if (code) out[code] = { a: 0, l: null, note: typeof ref.note === 'string' ? ref.note : '' };

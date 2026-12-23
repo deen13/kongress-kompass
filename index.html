@@ -22,7 +22,7 @@
        APP_VERSION: bei jedem Upload erhöhen (auch unten bei ?v=…). Die Startseite
        wird nie gecacht, deshalb holen Browser und CDN dann sofort die neuen Dateien. -->
   <script data-cfasync="false">
-    window.APP_VERSION = '61';
+    window.APP_VERSION = '62';
     (function () {
       var theme = 'system';
       try {
@@ -161,11 +161,11 @@
   <input type="file" id="import-file" accept="application/json,.json" class="hidden">
 
   <!-- Mitgelieferte Kopie des Fahrplans (wird live aktualisiert, wenn online) -->
-  <script data-cfasync="false" src="data/schedule.js?v=61" defer></script>
+  <script data-cfasync="false" src="data/schedule.js?v=62" defer></script>
   <!-- Gelände: Hallen, Räume und Wege für die Karte -->
-  <script data-cfasync="false" src="data/venue.js?v=61" defer></script>
-  <script data-cfasync="false" src="app.js?v=61" defer></script>
+  <script data-cfasync="false" src="data/venue.js?v=62" defer></script>
+  <script data-cfasync="false" src="app.js?v=62" defer></script>
   <!-- Gruppen-Sync über Nostr (lädt nostr-tools erst bei Bedarf) -->
-  <script data-cfasync="false" type="module" src="group.js?v=61"></script>
+  <script data-cfasync="false" type="module" src="group.js?v=62"></script>
 </body>
 </html>
