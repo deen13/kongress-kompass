@@ -18,7 +18,7 @@ Each link opens the GitHub Pages demo. Nothing is sent anywhere: the selection l
 | Example | Link | What you see |
 |---|---|---|
 | Empty app | [open](https://itaintarco.github.io/kongress-kompass/) | Calendar of day 1, rooms as columns. Tap **+** on a talk to add it. |
-| Example plan (13 talks) | [open](https://itaintarco.github.io/kongress-kompass/#/mein?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | **Mein Fahrplan**: talks per day, breaks, room changes (“knapp!” = tight), overlaps with a hint which room to go to. |
+| Example plan (13 talks) | [open](https://itaintarco.github.io/kongress-kompass/#/mein?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | **Mein Fahrplan**: talks per day, breaks, room changes (“knapp!” = tight), talks at the same time as one block to pick from. |
 | Same plan in the calendar | [open](https://itaintarco.github.io/kongress-kompass/#/kalender?day=1&p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | Selected talks are highlighted in the room grid. |
 | Simulated congress time | [open](https://itaintarco.github.io/kongress-kompass/?now=2026-12-27T11:45#/mein?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | `?now=` fixes the clock: “now” line in the calendar, “Jetzt” (running now, two overlapping talks) and “Als Nächstes” (next) cards. |
 | Talk list | [open](https://itaintarco.github.io/kongress-kompass/#/liste) | Full-text search, filters for day, track, room, language. |
@@ -35,7 +35,7 @@ Group sync works on the demo too: **Group → Create group** creates your own en
 |---|---|
 | Calendar | Rooms as columns, days, room filter, “now” line, highlight own talks |
 | List | Full-text search, filters day / track / room / language / “only mine” |
-| My schedule | Talks per day, now / next, breaks, room changes, overlaps with “where to go” |
+| My schedule | Talks per day, now / next, breaks, room changes; save several talks for the same time, pick one later, keep the rest as alternatives |
 | Map | Vector map of the venue: tap a room for its location and what is on, estimated walking time between rooms |
 | Statistics | Minutes per category, day, room and language, walking time, talk buddies (group members with the most shared talks) |
 | Times | Arrive / leave per talk, notes |
@@ -137,7 +137,8 @@ varint binary → deflate-raw (CompressionStream, if shorter) → base64url
 prefix: 1 = raw, 2 = deflate
 ```
 
-Per talk: ID delta to the previous ID, flags, optional arrive/leave (minutes from start), note (UTF-8).
+Per talk: ID delta to the previous ID, flags (1 = times, 2 = note, 4 = picked), optional arrive/leave (minutes from start), note (UTF-8).
+Versions before 61 ignore the “picked” flag and drop it when they save.
 Events without an official room have no numeric ID. They follow in an optional second section: count, then per event the first 6 bytes of the GUID, flags, times and note as above. Versions before 59 ignore that section.
 Rule of thumb: 31 talks with notes ≈ 100 characters. The legacy format `t=CODE~arrive~leave~note,…` is still read.
 
