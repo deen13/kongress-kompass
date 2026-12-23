@@ -21,6 +21,7 @@ Each link opens the GitHub Pages demo. Nothing is sent anywhere: the selection l
 | Example plan (13 talks) | [open](https://itaintarco.github.io/kongress-kompass/#/mein?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | **Mein Fahrplan**: talks per day, breaks, room changes (“knapp!” = tight), talks at the same time as one block to pick from. |
 | Same plan in the calendar | [open](https://itaintarco.github.io/kongress-kompass/#/kalender?day=1&p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | Selected talks are highlighted in the room grid. |
 | Simulated congress time | [open](https://itaintarco.github.io/kongress-kompass/?now=2026-12-27T11:45#/mein?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | `?now=` fixes the clock: “now” line in the calendar, “Jetzt” (running now, two overlapping talks) and “Als Nächstes” (next) cards. |
+| Demo group | [open](https://itaintarco.github.io/kongress-kompass/?demo=1&now=2026-12-27T11:45#/live) | **Live Schedule** with a made-up group (Anna, Bo, Cem): shared and overlapping talks, switch between people. |
 | Talk list | [open](https://itaintarco.github.io/kongress-kompass/#/liste) | Full-text search, filters for day, track, room, language. |
 
 If a link carries a plan and you already have one, the app asks: **Ersetzen** (replace), **Zusammenführen** (merge) or **Behalten** (keep).
@@ -35,6 +36,7 @@ Group sync works on the demo too: **Group → Create group** creates your own en
 |---|---|
 | Calendar | Rooms as columns, days, room filter, “now” line, highlight own talks |
 | List | Full-text search, filters day / track / room / language / “only mine” |
+| Live Schedule | View for on the go: the current and the next slot with all saved options, pick one or skip, when to leave, switch between group members |
 | My schedule | Talks per day, now / next, breaks, room changes; save several talks for the same time, pick one later, keep the rest as alternatives |
 | Map | Vector map of the venue: tap a room for its location and what is on, estimated walking time between rooms |
 | Statistics | Minutes per category, day, room and language, walking time, talk buddies (group members with the most shared talks) |
@@ -64,6 +66,7 @@ Open <http://localhost:8765>. Any static web server works (GitHub Pages, Netlify
 | Parameter | Effect |
 |---|---|
 | `?now=2026-12-27T14:00` | fixed clock (testing, demos) |
+| `?demo=1` | made-up group and plan from `data/demo.js`; kept apart from your real data and never synced. Start over: menu → Advanced → Reset device (only clears the demo) |
 | `?standalone=1` | simulate the home-screen app |
 
 `file://` runs without the service worker (no offline mode).
@@ -88,6 +91,7 @@ group.js              Nostr sync (ES module)
 sw.js                 Service worker
 data/schedule.js      Copy of the schedule (fallback)
 data/venue.js         Halls, rooms and paths for the map and walking times
+data/demo.js          Made-up group for `?demo=1`
 manifest.webmanifest  PWA manifest
 icon.svg              App icon
 .nojekyll             GitHub Pages: no Jekyll processing
@@ -101,7 +105,7 @@ External resources (loaded at runtime):
 | [`nostr-tools@2`](https://github.com/nbd-wtf/nostr-tools) | esm.sh | when a group is used |
 | [`qrcode-generator@1.4.4`](https://github.com/kazuhikoarase/qrcode-generator) | esm.sh | for the QR code |
 
-Routing is hash-based, `#/<view>?day=&e=&p=`. Views: `kalender`, `liste`, `mein`, `gruppe`, `vortragende`, `karte`, `statistik`, `anleitung`. The map also takes `o=<place>` and `von=<place>` (start of a route).
+Routing is hash-based, `#/<view>?day=&e=&p=`. Views: `live`, `kalender`, `liste`, `mein`, `gruppe`, `vortragende`, `karte`, `statistik`, `anleitung`. The map also takes `o=<place>` and `von=<place>` (start of a route).
 
 ---
 
@@ -137,8 +141,8 @@ varint binary → deflate-raw (CompressionStream, if shorter) → base64url
 prefix: 1 = raw, 2 = deflate
 ```
 
-Per talk: ID delta to the previous ID, flags (1 = times, 2 = note, 4 = picked), optional arrive/leave (minutes from start), note (UTF-8).
-Versions before 61 ignore the “picked” flag and drop it when they save.
+Per talk: ID delta to the previous ID, flags (1 = times, 2 = note, 4 = picked, 8 = skipped), optional arrive/leave (minutes from start), note (UTF-8).
+Versions before 61 ignore the “picked” flag and drop it when they save, versions before 63 do the same with “skipped”.
 Events without an official room have no numeric ID, and the dates of a repeated event share one. Both follow in an optional second section: count, then per event the first 6 bytes of the GUID, flags, times and note as above. Versions before 59 ignore that section.
 Rule of thumb: 31 talks with notes ≈ 100 characters. The legacy format `t=CODE~arrive~leave~note,…` is still read.
 
