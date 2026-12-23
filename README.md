@@ -36,7 +36,7 @@ Group sync works on the demo too: **Group → Create group** creates your own en
 |---|---|
 | Calendar | Rooms as columns, days, room filter, “now” line, highlight own talks |
 | List | Full-text search, filters day / track / room / language / “only mine” |
-| Live Schedule | View for on the go: the current and the next slot with all saved options, pick one or skip, when to leave, switch between group members |
+| Live Schedule | View for on the go: the current and the next slot with all saved options, pick one (hides the alternatives) or skip, when to leave, switch between group members |
 | My schedule | Talks per day, breaks, room changes; save several talks for the same time, pick one later, keep the rest as alternatives |
 | Map | Vector map of the venue: tap a room for its location and what is on, estimated walking time between rooms |
 | Statistics | Minutes per category, day, room and language, walking time, talk buddies (group members with the most shared talks) |

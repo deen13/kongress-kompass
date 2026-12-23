@@ -976,20 +976,19 @@
     return data?.days.find((d) => { const from = Date.parse(d.date + 'T06:00:00+01:00'); return t >= from && t < from + 24 * 60 * MIN; })?.index;
   }
 
-  // Blöcke für jetzt und als Nächstes, mit allen Optionen, die noch nicht vorbei sind
+  // Blöcke für jetzt und als Nächstes, mit allen offenen Optionen, die noch nicht vorbei sind.
+  // Nach dem Festlegen sind die Alternativen ausgeblendet; u.alts braucht nur noch das Überspringen.
   function liveSlots(sel, t) {
     const states = statesOf(sel);
     const w = (e) => winOf(e, sel[e.code]);
     const list = Object.keys(sel).map((c) => data.byCode[c]).filter(Boolean).sort((a, b) => w(a).from - w(b).from);
     const left = (es) => es.filter((e) => w(e).to > t);
     const slots = planUnits(list.filter((e) => states[e.guid].st !== 'skip'), states, sel)
-      .map((u) => ({ items: left(u.items), alts: left(u.alts).sort((a, b) => w(a).from - w(b).from) }))
-      .filter((u) => u.items.length || u.alts.length);
-    // Festgelegter Talk vorbei, Alternative läuft noch: nur zeigen, wenn sonst nichts läuft
-    const running = (u) => (u.items.length ? u.items : u.alts).some((e) => w(e).from <= t);
-    let current = slots.filter(running);
-    if (current.some((u) => u.items.length)) current = current.filter((u) => u.items.length);
-    const next = slots.find((u) => u.items.length && !running(u)) || null;
+      .map((u) => ({ items: left(u.items.filter((e) => states[e.guid].st !== 'alt')), alts: left(u.alts) }))
+      .filter((u) => u.items.length);
+    const running = (u) => u.items.some((e) => w(e).from <= t);
+    const current = slots.filter(running);
+    const next = slots.find((u) => !running(u)) || null;
     const until = next ? w(next.items[0]).from : Infinity;
     const skipped = left(list.filter((e) => states[e.guid].st === 'skip')).filter((e) => w(e).from <= until);
     return { states, w, list, current, next, skipped };
@@ -1029,40 +1028,40 @@
     };
 
     const card = (e, big) => {
-      const x = w(e), st = states[e.guid].st, alt = st === 'alt', live = x.from <= t;
+      const x = w(e), st = states[e.guid].st, live = x.from <= t;
       const note = !other && store.sel[e.code]?.note;
       const day = e.day === today ? '' : `${esc(data.days.find((d) => d.index === e.day)?.[big ? 'label' : 'weekday'] || '')} · `;
       const done = live ? clamp(Math.round((t - x.from) / (x.to - x.from) * 100), 0, 100) : 0;
       const min = Math.max(1, Math.round((x.to - t) / MIN));
       return `
-      <li><div role="button" tabindex="0" data-open="${esc(e.guid)}" class="flex cursor-pointer items-stretch gap-3 rounded-xl border bg-white dark:bg-ink-900 ${big ? 'p-4' : 'px-3 py-2'} ${alt ? 'border-dashed border-slate-300 dark:border-ink-700' : 'border-slate-200 shadow-xs dark:border-ink-800'}">
+      <li><div role="button" tabindex="0" data-open="${esc(e.guid)}" class="flex cursor-pointer items-stretch gap-3 rounded-xl border bg-white dark:bg-ink-900 ${big ? 'p-4' : 'px-3 py-2'} border-slate-200 shadow-xs dark:border-ink-800">
         <div class="w-1 shrink-0 rounded-full" style="background:${e.color}"></div>
         <div class="min-w-0 flex-1">
-          <h3 class="text-pretty ${big ? 'line-clamp-3 text-xl leading-snug font-bold' : `line-clamp-2 leading-tight ${alt ? 'font-medium' : 'font-bold'}`}">${esc(e.title)}</h3>
+          <h3 class="text-pretty ${big ? 'line-clamp-3 text-xl leading-snug font-bold' : 'line-clamp-2 leading-tight font-bold'}">${esc(e.title)}</h3>
           ${st === 'pick' || (other && st !== 'plain') ? `<div class="mt-0.5">${stateLabel(st, 'text-xs')}</div>` : ''}
           <p class="flex items-start gap-1.5 leading-snug font-semibold ${big ? 'mt-2 text-lg' : 'mt-1 text-sm'}">${icon('pin', big ? 'size-5 mt-0.5 shrink-0' : 'size-4 mt-0.5 shrink-0')}<span class="min-w-0 break-words">${roomLink(e.room)}</span></p>
           <div class="mt-1 flex items-center justify-between gap-2">
             <p class="text-sm text-slate-600 tabular-nums dark:text-slate-400">${day}${hm(x.from)}–${hm(x.to)} · <span class="font-semibold whitespace-nowrap ${live ? 'text-red-600 dark:text-red-400' : 'text-orange-700 dark:text-orange-400'}">${live ? L(`noch ${min} min`, `${min} min left`) : relLabel(x.from - t)}</span></p>
             ${other ? toggleButton(e) : pickButton(e, st)}
           </div>
-          ${live && !alt ? `<div class="overflow-hidden rounded-full bg-slate-200 dark:bg-ink-700 ${big ? 'mt-3 h-1.5' : 'mt-1.5 h-1'}" aria-hidden="true"><div class="h-full rounded-full bg-red-500" style="width:${done}%"></div></div>` : ''}
-          ${alt ? '' : wayRow(e, big)}
+          ${live ? `<div class="overflow-hidden rounded-full bg-slate-200 dark:bg-ink-700 ${big ? 'mt-3 h-1.5' : 'mt-1.5 h-1'}" aria-hidden="true"><div class="h-full rounded-full bg-red-500" style="width:${done}%"></div></div>` : ''}
+          ${wayRow(e, big)}
           ${note ? `<p class="mt-2 line-clamp-3 rounded-lg bg-slate-50 px-2 py-1 text-sm whitespace-pre-line dark:bg-ink-850">${esc(note)}</p>` : ''}
           ${!other && memberChips(e) ? `<div class="mt-1.5">${memberChips(e, big ? 'lg' : 'sm')}</div>` : ''}
         </div>
       </div></li>`;
     };
     // Große Karten nur, wenn es nichts zu entscheiden gibt; sonst kompakt, damit möglichst alles auf den Bildschirm passt
-    const roomy = [...current, next].every((u) => !u || u.items.length + u.alts.length === 1) && current.length < 2;
+    const roomy = [...current, next].every((u) => !u || u.items.length === 1) && current.length < 2;
     const slot = (u, isNow) => {
-      const all = [...u.items, ...u.alts], n = all.length;
-      const skip = other ? '' : `<button type="button" data-action="skip" data-guids="${all.map((e) => esc(e.guid)).join(',')}" class="${btnGhost} -my-1 px-2.5 py-1.5 text-xs">${icon('x', 'size-3.5')}${n > 1 ? L('Alle überspringen', 'Skip all') : L('Überspringen', 'Skip')}</button>`;
+      const n = u.items.length;
+      const skip = other ? '' : `<button type="button" data-action="skip" data-guids="${[...u.items, ...u.alts].map((e) => esc(e.guid)).join(',')}" class="${btnGhost} -my-1 px-2.5 py-1.5 text-xs">${icon('x', 'size-3.5')}${n > 1 ? L('Alle überspringen', 'Skip all') : L('Überspringen', 'Skip')}</button>`;
       return `
       <section>
         <div class="mb-1.5 flex items-center justify-between gap-2 px-1">
           <h2 class="flex items-center gap-2 text-sm font-semibold ${isNow ? 'text-red-600 dark:text-red-400' : 'text-orange-700 dark:text-orange-400'}">${isNow ? '<span class="size-2 rounded-full bg-red-500"></span>' : ''}${isNow ? L('Jetzt', 'Now') : L('Als Nächstes', 'Up next')}${n > 1 ? ` · ${n} ${L('Optionen', 'options')}` : ''}</h2>${skip}
         </div>
-        <ul class="space-y-1.5">${all.map((e) => card(e, roomy)).join('')}</ul>
+        <ul class="space-y-1.5">${u.items.map((e) => card(e, roomy)).join('')}</ul>
       </section>`;
     };
 
@@ -3269,7 +3268,7 @@
       <p>Tap a talk to open its details. There you can set <b>when you arrive and leave</b> if you only see part of it, and write a <b>note</b>.</p>
       <p>These times also count for overlaps: if you leave early, the next talk may fit after all.</p>`],
     ['live', 'clock', 'On the go: Live Schedule', `
-      <p>The <b>Live Schedule</b> (bottom left on the phone) shows only what is on now and what is up next, with all the options you saved for that time. <b>“Pick this one”</b> settles it, <b>“Skip”</b> drops the slot. Skipped talks stay saved, and <b>“Go after all”</b> brings them back.</p>
+      <p>The <b>Live Schedule</b> (bottom left on the phone) shows only what is on now and what is up next, with all the options you saved for that time. <b>“Pick this one”</b> settles it and hides the alternatives (<b>“Undo pick”</b> brings them back), <b>“Skip”</b> drops the slot. Skipped talks stay saved, and <b>“Go after all”</b> brings them back.</p>
       <p>If the app knows which room you are in, it also tells you <b>when to leave</b>. In a group, tap a name at the top to see the same view for that person.</p>`],
     ['mein', 'star', 'My schedule', `
       <p><b>My schedule</b> shows only your talks, sorted by day, with room and times. What is on now and up next is in the <b>Live Schedule</b>.</p>
@@ -3347,7 +3346,7 @@
         <p>Tippe auf einen Talk, um die Details zu öffnen. Dort kannst du eintragen, <b>wann du kommst und gehst</b>, falls du nur einen Teil siehst, und eine <b>Notiz</b> schreiben.</p>
         <p>Die Zeiten zählen auch bei Überschneidungen: Gehst du früher, passt der nächste Talk vielleicht doch.</p>`],
       ['live', 'clock', 'Unterwegs: Live-Fahrplan', `
-        <p>Der <b>Live-Fahrplan</b> (auf dem Handy unten links) zeigt nur, was jetzt läuft und was als Nächstes kommt, mit allen Optionen, die du dir für die Zeit gemerkt hast. Mit <b>„Diesen nehmen“</b> legst du dich fest, mit <b>„Überspringen“</b> lässt du die Zeit aus. Übersprungene Talks bleiben gemerkt, <b>„Doch hingehen“</b> holt sie zurück.</p>
+        <p>Der <b>Live-Fahrplan</b> (auf dem Handy unten links) zeigt nur, was jetzt läuft und was als Nächstes kommt, mit allen Optionen, die du dir für die Zeit gemerkt hast. Mit <b>„Diesen nehmen“</b> legst du dich fest, die Alternativen sind dann ausgeblendet (<b>„Wieder offen lassen“</b> holt sie zurück). Mit <b>„Überspringen“</b> lässt du die Zeit aus. Übersprungene Talks bleiben gemerkt, <b>„Doch hingehen“</b> holt sie zurück.</p>
         <p>Weiß die App, in welchem Raum du bist, steht dort auch, <b>wann du losgehen musst</b>. In einer Gruppe tippst du oben auf einen Namen und siehst dieselbe Ansicht für diese Person.</p>`],
       ['mein', 'star', 'Mein Fahrplan', `
         <p>Unter <b>Mein Fahrplan</b> stehen nur deine Talks, nach Tagen sortiert, mit Raum und Zeiten. Was gerade läuft und was als Nächstes kommt, steht im <b>Live-Fahrplan</b>.</p>
