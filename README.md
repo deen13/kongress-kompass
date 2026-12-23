@@ -20,7 +20,7 @@ Each link opens the GitHub Pages demo. Nothing is sent anywhere: the selection l
 | Empty app | [open](https://itaintarco.github.io/kongress-kompass/) | Calendar of day 1, rooms as columns. Tap **+** on a talk to add it. |
 | Example plan (13 talks) | [open](https://itaintarco.github.io/kongress-kompass/#/mein?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | **Mein Fahrplan**: talks per day, breaks, room changes (“knapp!” = tight), talks at the same time as one block to pick from. |
 | Same plan in the calendar | [open](https://itaintarco.github.io/kongress-kompass/#/kalender?day=1&p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | Selected talks are highlighted in the room grid. |
-| Simulated congress time | [open](https://itaintarco.github.io/kongress-kompass/?now=2026-12-27T11:45#/mein?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | `?now=` fixes the clock: “now” line in the calendar, “Jetzt” (running now, two overlapping talks) and “Als Nächstes” (next) cards. |
+| Simulated congress time | [open](https://itaintarco.github.io/kongress-kompass/?now=2026-12-27T11:45#/live?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | `?now=` fixes the clock: **Live Schedule** with “Jetzt” (running now, two overlapping talks) and “Als Nächstes” (next), “now” line in the calendar. |
 | Demo group | [open](https://itaintarco.github.io/kongress-kompass/?demo=1&now=2026-12-27T11:45#/live) | **Live Schedule** with a made-up group (Anna, Bo, Cem): shared and overlapping talks, switch between people. |
 | Talk list | [open](https://itaintarco.github.io/kongress-kompass/#/liste) | Full-text search, filters for day, track, room, language. |
 
@@ -37,7 +37,7 @@ Group sync works on the demo too: **Group → Create group** creates your own en
 | Calendar | Rooms as columns, days, room filter, “now” line, highlight own talks |
 | List | Full-text search, filters day / track / room / language / “only mine” |
 | Live Schedule | View for on the go: the current and the next slot with all saved options, pick one or skip, when to leave, switch between group members |
-| My schedule | Talks per day, now / next, breaks, room changes; save several talks for the same time, pick one later, keep the rest as alternatives |
+| My schedule | Talks per day, breaks, room changes; save several talks for the same time, pick one later, keep the rest as alternatives |
 | Map | Vector map of the venue: tap a room for its location and what is on, estimated walking time between rooms |
 | Statistics | Minutes per category, day, room and language, walking time, talk buddies (group members with the most shared talks) |
 | Times | Arrive / leave per talk, notes |

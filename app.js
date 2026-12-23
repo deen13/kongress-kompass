@@ -969,51 +969,6 @@
       + item('mein', L('Mein Plan', 'My plan'), 'star', count || '') + item('gruppe', L('Gruppe', 'Group'), 'users', hasGroup() ? Object.keys(members).length + 1 : '');
   }
 
-  // ---------------------------------------------------------------- Jetzt / Als Nächstes
-  function nowStatus() {
-    const t = now();
-    const states = myStates();
-    const list = goingEvents();
-    const current = list.filter((e) => { const w = win(e); return t >= w.from && t < w.to; });
-    const first = list.find((e) => win(e).from > t);
-    // Noch nicht entschieden: alle Optionen zeigen, die sich mit der ersten überschneiden
-    const next = first ? list.filter((e) => e === first || (states[first.guid].st === 'open' && states[first.guid].conf.includes(e) && win(e).from > t)) : [];
-    return { t, current, next };
-  }
-  const NEXT_MAX = 3;   // so viele Optionen höchstens als Karte
-  function renderNowCard(compact) {
-    if (!data) return '';
-    const { t, current, next } = nowStatus();
-    const confStart = data.days[0]?.start, confEnd = data.days[data.days.length - 1]?.end;
-    if (!current.length && !next.length) {
-      if (compact) return '';
-      if (t > confEnd) return '';
-      return Object.keys(store.sel).length ? '' : '';
-    }
-    const box = (label, e, sub, accent) => `
-      <button type="button" data-open="${esc(e.guid)}" class="flex min-w-0 flex-1 items-stretch gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm transition-shadow hover:shadow-md dark:border-ink-800 dark:bg-ink-900">
-        <span class="w-1.5 shrink-0 rounded-full" style="background:${e.color}"></span>
-        <span class="min-w-0 flex-1">
-          <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide ${accent}">${label}</span>
-          <span class="mt-0.5 block truncate font-semibold">${esc(e.title)}</span>
-          <span class="mt-0.5 block truncate text-sm text-slate-600 dark:text-slate-400">${sub}</span>
-        </span>
-      </button>`;
-    const parts = [];
-    current.forEach((e) => {
-      const w = win(e);
-      parts.push(box('<span class="relative flex size-2"><span class="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-75"></span><span class="relative inline-flex size-2 rounded-full bg-red-500"></span></span>' + L('Jetzt', 'Now'), e,
-        L(`${roomLabel(e.room)} · gehen um ${hm(w.to)} (noch ${Math.max(1, Math.round((w.to - t) / MIN))} min)`, `${roomLabel(e.room)} · leave at ${hm(w.to)} (${Math.max(1, Math.round((w.to - t) / MIN))} min left)`), 'text-red-500'));
-    });
-    next.slice(0, NEXT_MAX).forEach((e, i) => {
-      const w = win(e);
-      const label = L('Als Nächstes', 'Up next') + (next.length > 1 ? ` · ${L(`Option ${i + 1} von ${next.length}`, `option ${i + 1} of ${next.length}`)}` : '');
-      parts.push(box(label, e, `${hm(w.from)} ${relLabel(w.from - t)} · ${roomLabel(e.room)}`, 'text-orange-500'));
-    });
-    if (t < confStart && compact) return '';
-    return `<div class="flex flex-col gap-2 sm:flex-row">${parts.join('')}</div>`;
-  }
-
   // ---------------------------------------------------------------- Live-Fahrplan
   // Für unterwegs: nur der laufende und der nächste Zeitblock, von mir oder jemandem aus der Gruppe.
   // Congress-Tag von 6 bis 6 Uhr: day_start/day_end lassen am ersten und letzten Tag Talks außen vor
@@ -1257,7 +1212,6 @@
     }
 
     const mineToday = myEvents().filter((e) => e.day === day.index).length;
-    const nowCard = renderNowCard(true);
     $('#view').innerHTML = `
       <div class="cal-wrap" style="width:max(100%, calc(3.25rem + ${nCols} * var(--cal-col)))">
       <div class="cal-head z-40 border-b border-slate-200 bg-white px-3 pt-3 pb-3 sm:px-5 sm:pt-5 dark:border-ink-800 dark:bg-ink-950" style="width:${$('#main').clientWidth}px">
@@ -1265,7 +1219,6 @@
           <h1 class="text-xl font-bold sm:text-2xl">${esc(day.label)}</h1>
           <span class="pb-0.5 text-sm text-slate-500 dark:text-slate-400">${L(`Tag ${day.index} · ${visible.length} Veranstaltungen · ${mineToday} gewählt`, `Day ${day.index} · ${visible.length} events · ${mineToday} selected`)}</span>
         </div>
-        ${nowCard ? `<div class="mt-3">${nowCard}</div>` : ''}
         <div class="no-scrollbar -mx-3 mt-3 flex gap-2 overflow-x-auto px-3 sm:mx-0 sm:px-0">${dayTabs}</div>
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <label class="inline-flex cursor-pointer items-center gap-2 rounded-full border border-slate-200 px-3 py-1 text-xs font-medium dark:border-ink-700">
@@ -1665,9 +1618,7 @@
             ${list.length || miss.length ? `<button type="button" data-action="clear" class="${btnGhost} py-1.5 text-red-600 dark:text-red-400" title="${L('Alles entfernen', 'Remove all')}">${icon('trash', 'size-4')}</button>` : ''}
           </div>
         </div>
-        ${list.length ? `<div class="mt-3">${renderNowCard(false)}</div>` : ''}
         ${appWelcome()}
-        ${renderGroupCard(true)}
         ${changedBox}${missBox}
         ${list.length ? daySections : empty}
       </div>`;
@@ -3048,75 +2999,24 @@
         <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${sideItem}">${icon('download', 'size-4')}${L('Gruppe beitreten', 'Join group')}</button>
       </div>`;
   }
-  // Knöpfe der Gruppen-Karte („Mein Fahrplan“, leerer Gesamtplan)
-  function groupButtons() {
+  // Einstieg im leeren Gesamtplan, solange man in keiner Gruppe ist
+  function renderGroupCard() {
     const b = groupUi.busy;
-    const cls = `${btnSoft} py-1.5`;
-    if (!hasGroup()) {
-      return `<button type="button" data-action="group-create" ${b ? 'disabled' : ''} class="${btnPrimary} py-1.5">${icon('users', 'size-4')}${b === 'create' ? L('Wird erstellt …', 'Creating …') : L('Gruppe erstellen', 'Create group')}</button>
-        <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${cls}">${icon('download', 'size-4')}${L('Gruppe beitreten', 'Join group')}</button>`;
-    }
-    return `
-      <button type="button" data-action="group-load" ${b ? 'disabled' : ''} class="${cls}">${icon('refresh', 'size-4')}${b === 'load' ? L('Lädt …', 'Loading …') : L('Aktualisieren', 'Refresh')}</button>
-      ${groupDirty() && groupUi.error ? `<button type="button" data-action="group-save" ${b || groupUi.saving ? 'disabled' : ''} class="${btnGhost} py-1.5">${icon('upload', 'size-4')}${L('Jetzt teilen', 'Share now')}</button>` : ''}
-      <button type="button" data-action="group-invite" class="${cls}">${icon('share', 'size-4')}${L('Einladen', 'Invite')}</button>
-      <button type="button" data-action="group-device" class="${cls}">${icon('phone', 'size-4')}${L('Aufs Handy', 'To phone')}</button>
-      <button type="button" data-action="group-create" ${b ? 'disabled' : ''} class="${btnGhost} py-1.5">${icon('users', 'size-4')}${L('Neue Gruppe', 'New group')}</button>
-      <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${btnGhost} py-1.5">${icon('download', 'size-4')}${L('Beitreten', 'Join')}</button>`;
-  }
-  // Gruppen-Karte. compact: in „Mein Fahrplan“ als schmale, aufklappbare Zeile
-  let groupCardOpen = false;
-  function renderGroupCard(compact = false) {
-    const n = Object.keys(members).length;
-    const title = gs.list.length > 1 ? L(`${gs.list.length} Gruppen`, `${gs.list.length} groups`) : hasGroup() ? esc(gLabel(gs.list[0])) : '';
-    const details = hasGroup()
-      ? `<ul class="space-y-1.5">${gs.list.map((g) => {
-          const h = gHealth(g);
-          const errs = g.lastSave && g.lastSave.errors && g.lastSave.errors.length && g.members && g.members[g.mePk] && g.lastSave.created_at === g.members[g.mePk].created_at ? g.lastSave.errors : [];
-          return `<li>
-            <div class="flex items-center gap-1.5 font-medium">${groupDot(g)}${esc(gLabel(g))}<span class="text-xs font-normal ${HEALTH_TEXT[h.level]}">${esc(h.label)}</span></div>
-            <div class="text-xs text-slate-600 dark:text-slate-400">${h.why ? `<span class="${HEALTH_TEXT[h.level]}">${esc(h.why)}</span> · ` : ''}${esc(groupStatus(g))}</div>
-            ${errs.length ? `<div class="text-xs text-amber-600 dark:text-amber-400" title="${esc(errs.join('\n'))}">${errs.length} Relay${errs.length > 1 ? 's' : ''} ${L('nicht erreicht', 'not reached')}</div>` : ''}
-          </li>`;
-        }).join('')}</ul>`
-      : `<div class="text-slate-600 dark:text-slate-400">${L('Jede Person gibt sich einen Namen und teilt ihren eigenen Plan, verschlüsselt über Nostr. Im Gesamtplan seht ihr, wer wann wo ist. Du kannst in mehreren Gruppen sein.', 'Each person picks a name and shares their own plan, encrypted via Nostr. The group plan shows who is where and when. You can be in several groups.')}</div>`;
-    const buttons = `<div class="no-print mt-2 flex flex-wrap gap-1.5">${groupButtons()}</div>`;
-    const badge = `<span class="grid size-7 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300">${icon('users', 'size-4')}</span>`;
-    const people = `<span class="text-xs font-normal text-slate-500 dark:text-slate-400">${n + 1} ${n ? L('Personen', 'people') : L('Person', 'person')}</span>`;
-
-    if (compact) {
-      const head = hasGroup()
-        ? `<span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-             <span class="inline-flex min-w-0 items-center gap-1.5 font-semibold">${groupDot()}<span class="truncate">${title}</span></span>
-             ${people}
-             <span data-save-badge class="text-xs">${saveBadge()}</span>
-           </span>
-           <a href="${hashFor({ view: 'gruppe', day: route.day })}" class="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-violet-600 hover:bg-violet-50 dark:text-violet-300 dark:hover:bg-violet-500/10">${L('Gesamtplan', 'Group plan')}</a>`
-        : `<span class="min-w-0 flex-1 font-semibold">${L('Mit einer Gruppe planen', 'Plan with a group')}</span>`;
-      return `
-      <details data-gcard class="no-print group/gc mt-4 rounded-xl border border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-900" ${groupCardOpen ? 'open' : ''}>
-        <summary class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 text-sm [&::-webkit-details-marker]:hidden">
-          ${badge}${head}
-          <span class="shrink-0 text-slate-400 transition-transform group-open/gc:rotate-180">${icon('chevron', 'size-4')}</span>
-        </summary>
-        <div class="border-t border-slate-100 px-3 pt-2 pb-3 text-sm dark:border-ink-800">${details}${buttons}</div>
-      </details>`;
-    }
     return `
       <div class="mt-4 rounded-xl border border-slate-200 bg-white p-3 dark:border-ink-800 dark:bg-ink-900">
         <div class="flex items-start gap-3">
-          ${badge}
+          <span class="grid size-7 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300">${icon('users', 'size-4')}</span>
           <div class="min-w-0 flex-1 text-sm">
-            ${hasGroup() ? `
-              <div class="mb-1 flex flex-wrap items-center gap-2 font-semibold">${groupDot()}${title}${people}
-                <span data-save-badge class="text-xs font-normal">${saveBadge()}</span></div>` : `<div class="font-semibold">${L('Mit einer Gruppe planen', 'Plan with a group')}</div>`}
-            ${details}${buttons}
+            <div class="font-semibold">${L('Mit einer Gruppe planen', 'Plan with a group')}</div>
+            <div class="text-slate-600 dark:text-slate-400">${L('Jede Person gibt sich einen Namen und teilt ihren eigenen Plan, verschlüsselt über Nostr. Im Gesamtplan seht ihr, wer wann wo ist. Du kannst in mehreren Gruppen sein.', 'Each person picks a name and shares their own plan, encrypted via Nostr. The group plan shows who is where and when. You can be in several groups.')}</div>
+            <div class="no-print mt-2 flex flex-wrap gap-1.5">
+              <button type="button" data-action="group-create" ${b ? 'disabled' : ''} class="${btnPrimary} py-1.5">${icon('users', 'size-4')}${b === 'create' ? L('Wird erstellt …', 'Creating …') : L('Gruppe erstellen', 'Create group')}</button>
+              <button type="button" data-action="group-join" ${b ? 'disabled' : ''} class="${btnSoft} py-1.5">${icon('download', 'size-4')}${L('Gruppe beitreten', 'Join group')}</button>
+            </div>
           </div>
         </div>
       </div>`;
   }
-  // Auf-/Zugeklappt merken (die Karte wird bei jedem Sync neu gezeichnet)
-  document.addEventListener('toggle', (ev) => { if (ev.target.matches && ev.target.matches('details[data-gcard]')) groupCardOpen = ev.target.open; }, true);
 
   // ---------------------------------------------------------------- Gesamtplan
   const gpOpen = new Set();   // aufgeklappte Personen in „Wer ist wo“
@@ -3372,7 +3272,7 @@
       <p>The <b>Live Schedule</b> (bottom left on the phone) shows only what is on now and what is up next, with all the options you saved for that time. <b>“Pick this one”</b> settles it, <b>“Skip”</b> drops the slot. Skipped talks stay saved, and <b>“Go after all”</b> brings them back.</p>
       <p>If the app knows which room you are in, it also tells you <b>when to leave</b>. In a group, tap a name at the top to see the same view for that person.</p>`],
     ['mein', 'star', 'My schedule', `
-      <p><b>My schedule</b> shows only your talks, sorted by day, with room and times. At the top you see what is <b>on now</b> and what is <b>up next</b>.</p>
+      <p><b>My schedule</b> shows only your talks, sorted by day, with room and times. What is on now and up next is in the <b>Live Schedule</b>.</p>
       <p>Talks at the same time are grouped into one block. <b>“Pick this one”</b> settles it, now or later. The others are kept as <b>alternatives</b>, so you can switch at any time, for example when the room is full. Breaks, walks and statistics follow your pick.</p>
       <p>Between two talks you see the estimated walk. <b>“tight!”</b> means the break is barely enough for it, or too short.</p>`],
     ['karte', 'map', 'Map', `
@@ -3390,7 +3290,7 @@
       </ul>`],
     ['gruppe', 'users', 'Planning together (group)', `
       <ol>
-        <li><b>Create group</b> (in the menu under “Group” or in “My schedule”) and enter your name.</li>
+        <li><b>Create group</b> (in the menu under “Group” or in the “Group plan”) and enter your name.</li>
         <li>Send the <b>invite link</b> to your people. Whoever opens it also picks a name. Or: copy the link and paste it under <b>Join group</b> – handy in the web app.</li>
         <li>Done: everyone picks their talks as usual.</li>
       </ol>
@@ -3450,7 +3350,7 @@
         <p>Der <b>Live-Fahrplan</b> (auf dem Handy unten links) zeigt nur, was jetzt läuft und was als Nächstes kommt, mit allen Optionen, die du dir für die Zeit gemerkt hast. Mit <b>„Diesen nehmen“</b> legst du dich fest, mit <b>„Überspringen“</b> lässt du die Zeit aus. Übersprungene Talks bleiben gemerkt, <b>„Doch hingehen“</b> holt sie zurück.</p>
         <p>Weiß die App, in welchem Raum du bist, steht dort auch, <b>wann du losgehen musst</b>. In einer Gruppe tippst du oben auf einen Namen und siehst dieselbe Ansicht für diese Person.</p>`],
       ['mein', 'star', 'Mein Fahrplan', `
-        <p>Unter <b>Mein Fahrplan</b> stehen nur deine Talks, nach Tagen sortiert, mit Raum und Zeiten. Oben siehst du, was <b>gerade läuft</b> und was <b>als Nächstes</b> kommt.</p>
+        <p>Unter <b>Mein Fahrplan</b> stehen nur deine Talks, nach Tagen sortiert, mit Raum und Zeiten. Was gerade läuft und was als Nächstes kommt, steht im <b>Live-Fahrplan</b>.</p>
         <p>Talks zur selben Zeit stehen zusammen in einem Block. Mit <b>„Diesen nehmen“</b> legst du dich fest, jetzt oder später. Die anderen bleiben als <b>Alternativen</b> erhalten. So kannst du jederzeit wechseln, zum Beispiel wenn der Saal voll ist. Pausen, Wege und Statistik richten sich nach deiner Wahl.</p>
         <p>Zwischen zwei Talks steht der geschätzte Weg. <b>„knapp!“</b> heißt: Die Pause reicht dafür gerade so oder nicht.</p>`],
       ['karte', 'map', 'Karte', `
@@ -3468,7 +3368,7 @@
         </ul>`],
       ['gruppe', 'users', 'Gemeinsam planen (Gruppe)', `
         <ol>
-          <li><b>Gruppe erstellen</b> (links unter „Gruppe“ oder in „Mein Fahrplan“), der Gruppe einen Namen geben und deinen Namen eingeben.</li>
+          <li><b>Gruppe erstellen</b> (links unter „Gruppe“ oder im „Gesamtplan“), der Gruppe einen Namen geben und deinen Namen eingeben.</li>
           <li>Den <b>Einladungslink</b> an deine Leute schicken. Wer ihn öffnet, gibt sich ebenfalls einen Namen. Alternativ: Link kopieren und unter <b>Gruppe beitreten</b> einfügen – praktisch in der Web-App.</li>
           <li>Fertig: Jede Person wählt ihre Talks wie gewohnt.</li>
         </ol>
@@ -3540,7 +3440,6 @@
     }
     const main = $('#main');
     const keep = main.scrollTop;
-    if (route.view !== 'mein') groupCardOpen = false;   // Gruppen-Zeile ist beim Öffnen von „Mein Fahrplan“ immer zu
     if (route.view === 'kalender') renderCalendar(opts);
     else if (route.view === 'live') renderLive();
     else if (route.view === 'liste') renderList();
