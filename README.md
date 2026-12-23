@@ -22,7 +22,7 @@ Each link opens the GitHub Pages demo. Nothing is sent anywhere: the selection l
 | Same plan in the calendar | [open](https://itaintarco.github.io/kongress-kompass/#/kalender?day=1&p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | Selected talks are highlighted in the room grid. |
 | Simulated congress time | [open](https://itaintarco.github.io/kongress-kompass/?now=2026-12-27T11:45#/live?p=1DZAUAAIAAQCFAwCNAQAZAOQBALgCAD8AAQDFAQAPAAoA) | `?now=` fixes the clock: **Live Schedule** with “Jetzt” (running now, two overlapping talks) and “Als Nächstes” (next), “now” line in the calendar. |
 | Demo group | [open](https://itaintarco.github.io/kongress-kompass/?demo=1&now=2026-12-27T11:45#/live) | **Live Schedule** with a made-up group (Anna, Bo, Cem): shared and overlapping talks, switch between people. |
-| Talk list | [open](https://itaintarco.github.io/kongress-kompass/#/liste) | Full-text search, filters for day, track, room, language. |
+| Talk list | [open](https://itaintarco.github.io/kongress-kompass/#/liste) | Full-text search, filters for day, main programme or everything else, category, room, language. |
 
 If a link carries a plan and you already have one, the app asks: **Ersetzen** (replace), **Zusammenführen** (merge) or **Behalten** (keep).
 
@@ -35,7 +35,7 @@ Group sync works on the demo too: **Group → Create group** creates your own en
 | Area | Scope |
 |---|---|
 | Calendar | Rooms as columns, days, room filter, “now” line, highlight own talks |
-| List | Full-text search, filters day / track / room / language / “only mine” |
+| List | Full-text search, filters day / main programme or everything else / category (tracks, plus workshops, meetups, podcasts, games … outside the main programme) / room / language / “only mine” |
 | Live Schedule | View for on the go: the current and the next slot with all saved options, pick one (hides the alternatives) or skip, when to leave, switch between group members |
 | My schedule | Talks per day, breaks, room changes; save several talks for the same time, pick one later, keep the rest as alternatives |
 | Map | Vector map of the venue: tap a room for its location and what is on, estimated walking time between rooms |
@@ -91,6 +91,7 @@ group.js              Nostr sync (ES module)
 sw.js                 Service worker
 data/schedule.js      Copy of the schedule (fallback)
 data/venue.js         Halls, rooms and paths for the map and walking times
+data/categories.js    Hand-checked categories for events without a track
 data/demo.js          Made-up group for `?demo=1`
 manifest.webmanifest  PWA manifest
 icon.svg              App icon

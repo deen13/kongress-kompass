@@ -418,7 +418,7 @@
       out.push({
         guid: f.UID.toLowerCase(), title: unesc(f.SUMMARY || ''), start, end: end > start ? end : start,
         place: unesc(f.LOCATION || ''), url: /^https:\/\//.test(f.URL || '') ? f.URL : '',
-        track: (f.CATEGORIES || '').split(',').map(unesc).filter((c) => c && c !== 'official')[0] || '',
+        track: (f.CATEGORIES || '').split(',').map(unesc).filter((c) => c && c !== 'official' && c !== 'not recorded')[0] || '',
         description: unesc(f.DESCRIPTION || '').replace(/^Full details: \S+\s*(Description:\s*)?/, ''),
       });
     }
@@ -1290,20 +1290,56 @@
     }, true);
   })();
 
+  // ---------------------------------------------------------------- Kategorien
+  // Nur das kuratierte Programm hat Kategorien (Tracks). Alles andere nach Art
+  // zusammenfassen; die Bezeichnungen im Fahrplan sind uneinheitlich („Workshop 50 Minutes“).
+  const TYPE_GROUPS = [
+    ['podcast', /podcast/i, 'Podcasts'],
+    ['workshop', /workshop/i, 'Workshops'],
+    ['meetup', /meet[- ]?up|treffen/i, L('Treffen', 'Meetups')],
+    ['games', /lan[- ]?party|turnier|tournament|brettspiel|board ?game (session|night)/i, L('Spiele und Sport', 'Games and sport')],
+    ['music', /performance|theater|concert|konzert|\bdj\b/i, L('Musik und Auftritte', 'Music and performances')],
+    ['talk', /talk|vortrag/i, L('Weitere Talks', 'Other talks')],
+    ['other', /^$/, L('Sonstiges / selbst organisiert', 'Other / self-organized')],
+  ];
+  const groupLabel = (key) => (TYPE_GROUPS.find(([k]) => k === key) || [])[2];
+  const groupIn = (text, keys) => (TYPE_GROUPS.find(([k, re]) => text && (!keys || keys.includes(k)) && re.test(text)) || [])[2];
+  // Reihenfolge: Track, von Hand geprüft (data/categories.js), Titel, Art, Kursablauf im Text.
+  // Der Titel zählt nur bei eindeutigen Wörtern: „Small Talk“ ist kein Vortrag. Er geht vor
+  // die Art, weil manche Treffen als „Workshop“ eingetragen sind.
+  const categoryOf = (e) => e.track
+    || groupLabel((window.EVENT_CATEGORIES || {})[shortOf(e.guid)])
+    || groupIn(e.title, ['workshop', 'meetup', 'games'])
+    || groupIn(e.type)
+    || groupLabel(/Workshop Itinerary/.test(e.description) ? 'workshop' : 'other');
+
+  // Hauptprogramm oder nicht: Nur kuratierte Events haben einen Track
+  const progOf = (e) => (e.track ? 'main' : 'side');
+
   // ---------------------------------------------------------------- Liste
-  const listState = { q: '', day: '', track: '', room: '', lang: '', mine: false, open: false };
+  const listState = { q: '', day: '', prog: '', track: '', room: '', lang: '', mine: false, open: false };
   function renderList() {
-    const sel = (key, label, all, options) => `
+    // options: [Wert, Text] oder [Gruppenname, [[Wert, Text], …]]
+    const sel = (key, label, all, options) => {
+      const option = ([v, l]) => `<option value="${esc(v)}" ${listState[key] === String(v) ? 'selected' : ''}>${esc(l)}</option>`;
+      return `
       <label class="flex min-w-0 flex-col gap-1">
         <span class="text-xs font-medium text-slate-500 dark:text-slate-400">${label}</span>
         <select data-filter="${key}" class="${inputCls} min-w-0 ${listState[key] ? '!border-orange-500 font-medium' : ''}">
           <option value="">${all}</option>
-          ${options.map(([v, l]) => `<option value="${esc(v)}" ${listState[key] === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+          ${options.map(([v, l]) => Array.isArray(l) ? `<optgroup label="${esc(v)}">${l.map(option).join('')}</optgroup>` : option([v, l])).join('')}
         </select>
       </label>`;
+    };
+    // Tracks gibt es nur im Hauptprogramm, alles andere steht nach Art darunter
+    const used = new Set(data.events.map(categoryOf));
+    const trackNames = [...new Set(data.tracks.map((t) => t.name).concat(data.events.map((e) => e.track).filter(Boolean)))];
+    const otherNames = TYPE_GROUPS.map(([, , l]) => l).filter((n) => used.has(n) && !trackNames.includes(n));
+    const categories = [['main', L('Hauptprogramm', 'Main programme'), trackNames], ['side', L('Außerhalb des Hauptprogramms', 'Outside the main programme'), otherNames]]
+      .filter(([p, , names]) => names.length && (!listState.prog || p === listState.prog)).map(([, l, names]) => [l, names.map((n) => [n, n])]);
     const langs = [...new Set(data.events.flatMap((e) => e.language.split(',').map((s) => s.trim()).filter(Boolean)))].sort();
     const nMore = ['track', 'room', 'lang'].filter((k) => listState[k]).length;
-    const anyFilter = nMore || listState.day || listState.mine || listState.q;
+    const anyFilter = nMore || listState.day || listState.prog || listState.mine || listState.q;
     const pill = (on, attrs, label) => `<button type="button" ${attrs} class="shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${on
       ? 'border-orange-500 bg-orange-500 text-white'
       : 'border-slate-200 text-slate-700 hover:border-slate-300 dark:border-ink-700 dark:text-slate-300'}">${label}</button>`;
@@ -1325,10 +1361,12 @@
         </div>
         <div class="mt-2 flex flex-wrap gap-1.5">
           ${dayPills}
+          ${pill(listState.prog === 'main', `data-action="list-prog" data-prog="main" aria-pressed="${listState.prog === 'main'}"`, L('Hauptprogramm', 'Main programme'))}
+          ${pill(listState.prog === 'side', `data-action="list-prog" data-prog="side" aria-pressed="${listState.prog === 'side'}"`, L('Weiteres Programm', 'Everything else'))}
           ${pill(listState.mine, 'data-action="list-mine"', `${icon('star', 'size-3.5 inline -mt-0.5')} ${L('Nur meine', 'Mine only')}`)}
         </div>
         <div class="${listState.open ? 'grid' : 'hidden'} mt-3 grid-cols-2 gap-2 sm:mt-2 sm:grid sm:grid-cols-3">
-          <div class="col-span-2 sm:col-span-1">${sel('track', 'Track', L('Alle Tracks', 'All tracks'), data.tracks.map((t) => [t.name, t.name]))}</div>
+          <div class="col-span-2 sm:col-span-1">${sel('track', L('Kategorie', 'Category'), L('Alle Kategorien', 'All categories'), categories)}</div>
           ${sel('room', L('Raum', 'Room'), L('Alle Räume', 'All rooms'), data.rooms.filter((r) => data.events.some((e) => e.col === r.name)).map((r) => [r.name, r.label || r.name]))}
           ${sel('lang', L('Sprache', 'Language'), L('Alle', 'All'), langs.map((l) => [l, l.toUpperCase()]))}
         </div>
@@ -1342,7 +1380,8 @@
     const terms = q ? q.split(/\s+/) : [];
     const res = data.events.filter((e) => {
       if (listState.day && String(e.day) !== listState.day) return false;
-      if (listState.track && e.track !== listState.track) return false;
+      if (listState.prog && progOf(e) !== listState.prog) return false;
+      if (listState.track && categoryOf(e) !== listState.track) return false;
       if (listState.room && e.col !== listState.room) return false;
       if (listState.lang && !e.language.split(',').map((s) => s.trim()).includes(listState.lang)) return false;
       if (listState.mine && !isSel(e.guid)) return false;
@@ -1905,17 +1944,6 @@
   const STAT_ROOMS = 10;  // längere Raumlisten: Rest zusammenfassen
   const STAT_BREAK = 15;  // ab so vielen Minuten Lücke gilt es als Pause
 
-  // Nur das kuratierte Programm hat Kategorien (Tracks). Alles andere nach Art
-  // zusammenfassen; die Bezeichnungen im Fahrplan sind uneinheitlich („Workshop 50 Minutes“).
-  const STAT_TYPES = [
-    [/podcast/i, 'Podcasts'],
-    [/workshop/i, 'Workshops'],
-    [/meet-?up|treffen/i, L('Treffen', 'Meetups')],
-    [/performance|theater|concert|konzert|\bdj\b/i, L('Musik und Auftritte', 'Music and performances')],
-    [/talk|vortrag/i, L('Weitere Talks', 'Other talks')],
-  ];
-  const statCategory = (e) => e.track || (STAT_TYPES.find(([re]) => re.test(e.type)) || [])[1] || L('Sonstiges / selbst organisiert', 'Other / self-organized');
-
   // Zahlen zu einer Auswahl. until = Zeitpunkt, nach dem nichts mehr zählt.
   function planStats(until = Infinity) {
     const states = myStates();
@@ -1969,7 +1997,7 @@
     }).sort((a, b) => b.n - a.n || b.min - a.min || a.name.localeCompare(b.name, LANG));
     return {
       n: items.length, saved: saved.length, open, total, real, longest, walk, buddies,
-      tracks: sum(statCategory), rooms: sum((e) => e.open ? '' : e.room), days: sum((e) => e.day), langs: sum((e) => langLabel(e.language)),
+      tracks: sum(categoryOf), rooms: sum((e) => e.open ? '' : e.room), days: sum((e) => e.day), langs: sum((e) => langLabel(e.language)),
     };
   }
 
@@ -3487,9 +3515,15 @@
     'map-in': () => zoomMap(1.6),
     'map-out': () => zoomMap(1 / 1.6),
     'list-day': (t) => { listState.day = t.dataset.day; renderList(); },
+    'list-prog': (t) => {
+      listState.prog = listState.prog === t.dataset.prog ? '' : t.dataset.prog;
+      // Eine Kategorie aus dem anderen Teil des Programms ergäbe eine leere Liste
+      if (listState.prog && !data.events.some((e) => progOf(e) === listState.prog && categoryOf(e) === listState.track)) listState.track = '';
+      renderList();
+    },
     'list-mine': () => { listState.mine = !listState.mine; renderList(); },
     'list-filters': () => { listState.open = !listState.open; renderList(); },
-    'list-reset': () => { Object.assign(listState, { q: '', day: '', track: '', room: '', lang: '', mine: false }); renderList(); },
+    'list-reset': () => { Object.assign(listState, { q: '', day: '', prog: '', track: '', room: '', lang: '', mine: false }); renderList(); },
     'cal-rooms': () => { calRoomsOpen = !calRoomsOpen; render(); },
     'cal-rooms-all': () => { store.settings.hiddenRooms = []; save(); render(); },
     room: (t) => {
